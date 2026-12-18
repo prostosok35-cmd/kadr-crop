@@ -1,0 +1,54 @@
+plugins {
+    id "com.android.application"
+}
+
+def releaseKeystore = System.getenv("KADR_KEYSTORE_PATH")
+
+android {
+    namespace "com.prostosok.kadr"
+    compileSdk 36
+
+    defaultConfig {
+        applicationId "com.prostosok.kadr"
+        minSdk 29
+        targetSdk 36
+        versionCode 1
+        versionName "1.0.0"
+    }
+
+    signingConfigs {
+        release {
+            if (releaseKeystore) {
+                storeFile file(releaseKeystore)
+                storePassword System.getenv("KADR_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("KADR_KEY_ALIAS")
+                keyPassword System.getenv("KADR_KEY_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            shrinkResources false
+            // A private release key can be supplied with KADR_KEYSTORE_* variables.
+            // Without it the build is signed with the local Android debug key.
+            signingConfig releaseKeystore ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation "androidx.activity:activity:1.13.1"
+    implementation "androidx.media3:media3-exoplayer:1.11.1"
+    implementation "androidx.media3:media3-ui:1.11.1"
+    implementation "androidx.media3:media3-transformer:1.11.1"
+    implementation "androidx.media3:media3-effect:1.11.1"
+
+    testImplementation "junit:junit:4.13.2"
+}
