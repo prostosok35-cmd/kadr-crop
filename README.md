@@ -2,7 +2,7 @@
 
 Android-приложение для тех, у кого много видео и один шаблон. Выберите формат один раз, добавьте несколько роликов, для каждого сдвиньте и приблизьте кадр — и запустите общий рендер. Приложение само обработает видео по очереди и сохранит результаты в галерею.
 
-[**Скачать APK v1.0.0**](https://github.com/prostosok35-cmd/kadr-crop/releases/download/v1.0.0/kadr-crop-v1.0.0.apk) · Android 10+ · ~12 МБ
+[**Скачать APK v1.0.0**](https://kadr-download-89c7w9-preview.freebuff.site/kadr-crop-v1.0.0.apk) · Android 10+ · ~12 МБ
 
 ## Возможности
 
@@ -30,7 +30,9 @@ Android-приложение для тех, у кого много видео и
 
 ## Скачать и установить
 
-- Страница релиза: [github.com/prostosok35-cmd/kadr-crop/releases/tag/v1.0.0](https://github.com/prostosok35-cmd/kadr-crop/releases/tag/v1.0.0)
+- Скачать APK: [kadr-download-89c7w9-preview.freebuff.site/kadr-crop-v1.0.0.apk](https://kadr-download-89c7w9-preview.freebuff.site/kadr-crop-v1.0.0.apk)
+- Страница загрузки: [kadr-download-89c7w9-preview.freebuff.site](https://kadr-download-89c7w9-preview.freebuff.site)
+- Страница релиза с исходниками: [github.com/prostosok35-cmd/kadr-crop/releases/tag/v1.0.0](https://github.com/prostosok35-cmd/kadr-crop/releases/tag/v1.0.0)
 - Файл: `kadr-crop-v1.0.0.apk`
 - Версия: `1.0.0` (versionCode `1`)
 - Требования: Android 10 (API 29) или новее, портретный экран телефона
