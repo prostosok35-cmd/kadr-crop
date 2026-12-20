@@ -12,3 +12,6 @@ app/build/
 *.jks
 *.keystore
 /dist/
+
+# Portable build toolchain (JDK + Android SDK), not part of the app
+/.tools/
