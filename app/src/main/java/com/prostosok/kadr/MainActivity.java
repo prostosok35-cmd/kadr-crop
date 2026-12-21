@@ -1,7 +1,6 @@
 package com.prostosok.kadr;
 
 import android.app.AlertDialog;
-import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.ContentResolver;
 import android.content.Intent;
@@ -17,11 +16,14 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.OpenableColumns;
+import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
@@ -40,15 +42,14 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.exoplayer.ExoPlayer;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -64,7 +65,11 @@ public class MainActivity extends ComponentActivity {
 
     private static final String PREFS = "kadr_prefs";
     private static final String KEY_RATIO = "ratio";
-    private static final String KEY_QUALITY = "quality";
+    private static final String KEY_CUSTOM_SIZE = "custom_size";
+    /** One frame per second, capped so a long video does not blow up memory. */
+    private static final int TRIM_STRIP_MAX_FRAMES = 24;
+    private static final int TRIM_STRIP_FRAME_WIDTH = 96;
+    private static final int TRIM_STRIP_FRAME_HEIGHT = 54;
 
     private static final class RatioChip {
         final CropMath.Ratio ratio;
@@ -104,18 +109,17 @@ public class MainActivity extends ComponentActivity {
     private final List<Uri> savedUris = new ArrayList<>();
     private final List<String> failedLines = new ArrayList<>();
     private final List<RatioChip> ratioChips = new ArrayList<>();
-    private final Map<Integer, TextView> qualityViews = new HashMap<>();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     private SharedPreferences prefs;
     private CropMath.Ratio ratio;
-    private int shortSide;
+    private int customWidth = 1080;
+    private int customHeight = 1080;
 
     private CropPreviewView previewView;
     private HorizontalScrollView clipsScroll;
     private LinearLayout clipsContainer;
     private LinearLayout ratioContainer;
-    private LinearLayout qualityGroup;
     private LinearLayout queueBlock;
     private LinearLayout controlsRow;
     private LinearLayout emptyState;
@@ -135,6 +139,9 @@ public class MainActivity extends ComponentActivity {
     private TextView renderKicker;
     private TextView renderFile;
     private TextView versionText;
+    private VideoTrimSlider trimSlider;
+    private TextView trimInfo;
+    private EditText sizeInput;
     private ProgressBar emptyProgress;
     private View emptyArt;
     private ProgressRingView renderRing;
@@ -148,8 +155,12 @@ public class MainActivity extends ComponentActivity {
     private VideoItem selected;
     private boolean rendering;
     private boolean preparing;
+    private boolean activityStarted;
     private int preparingTotal;
     private int preparingDone;
+    private int pendingResultSuccess = -1;
+    private int pendingResultFailed;
+    private int trimStripGeneration;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -168,11 +179,29 @@ public class MainActivity extends ComponentActivity {
                 new ActivityResultContracts.OpenMultipleDocuments(), this::onVideosPicked);
 
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
-        ratio = CropMath.ratioByLabel(prefs.getString(KEY_RATIO, "1:1"));
-        shortSide = prefs.getInt(KEY_QUALITY, 1080);
-        if (!CropMath.isSupportedQuality(shortSide)) {
-            shortSide = 1080;
+        int[] savedSize = CropMath.parseCustomSize(prefs.getString(KEY_CUSTOM_SIZE, null));
+        if (savedSize != null) {
+            customWidth = savedSize[0];
+            customHeight = savedSize[1];
+        } else {
+            // Upgrade from v1.0.1: turn the saved ratio + quality preset into an exact size.
+            CropMath.Ratio legacy = CropMath.ratioByLabel(prefs.getString(KEY_RATIO, null));
+            int legacyShort = prefs.getInt("quality", 1080);
+            if (legacyShort < CropMath.MIN_SIDE || legacyShort > CropMath.MAX_SIDE) {
+                legacyShort = 1080;
+            }
+            if (legacy.value >= 1f) {
+                customHeight = legacyShort;
+                customWidth = Math.round(legacyShort * legacy.value);
+            } else {
+                customWidth = legacyShort;
+                customHeight = Math.round(legacyShort / legacy.value);
+            }
+            int[] normalized = CropMath.outputSizeExact(customWidth, customHeight);
+            customWidth = normalized[0];
+            customHeight = normalized[1];
         }
+        ratio = ratioForSize(customWidth, customHeight);
 
         bindViews();
         showAppVersion();
@@ -181,7 +210,7 @@ public class MainActivity extends ComponentActivity {
         controller.setAppearanceLightNavigationBars(false);
 
         buildRatioChips();
-        setupQualitySelector();
+        setupTemplateControls();
         setupListeners();
 
         previewView.setTemplateRatio(ratio.value);
@@ -202,6 +231,11 @@ public class MainActivity extends ComponentActivity {
                 if (player != null && player.isPlaying()) {
                     player.pause();
                 }
+            }
+
+            @Override
+            public void onPreviewTapped() {
+                togglePlayback();
             }
         });
 
@@ -295,7 +329,6 @@ public class MainActivity extends ComponentActivity {
         clipsScroll = findViewById(R.id.clipsScroll);
         clipsContainer = findViewById(R.id.clipsContainer);
         ratioContainer = findViewById(R.id.ratioContainer);
-        qualityGroup = findViewById(R.id.qualityGroup);
         queueBlock = findViewById(R.id.queueBlock);
         controlsRow = findViewById(R.id.controlsRow);
         emptyState = findViewById(R.id.emptyState);
@@ -314,7 +347,6 @@ public class MainActivity extends ComponentActivity {
         applyAllButton = findViewById(R.id.applyAllButton);
         zoomBadge = findViewById(R.id.zoomBadge);
         previewHint = findViewById(R.id.previewHint);
-        renderOverlay = findViewById(R.id.renderOverlay);
         renderKicker = findViewById(R.id.renderKicker);
         renderFile = findViewById(R.id.renderFile);
         versionText = findViewById(R.id.versionText);
@@ -367,21 +399,6 @@ public class MainActivity extends ComponentActivity {
         updateRatioChips();
     }
 
-    private void setupQualitySelector() {
-        qualityViews.put(720, findViewById(R.id.quality720));
-        qualityViews.put(1080, findViewById(R.id.quality1080));
-        qualityViews.put(1440, findViewById(R.id.quality1440));
-        for (Map.Entry<Integer, TextView> entry : qualityViews.entrySet()) {
-            entry.getValue().setOnClickListener(v -> {
-                if (rendering) {
-                    return;
-                }
-                setQuality(entry.getKey());
-            });
-        }
-        updateQualityChips();
-    }
-
     private void setupListeners() {
         renderButton.setOnClickListener(v -> onPrimaryClicked());
         View.OnClickListener openPicker = v -> openPicker();
@@ -400,45 +417,268 @@ public class MainActivity extends ComponentActivity {
     }
 
     private void setRatio(CropMath.Ratio option) {
-        if (option.label.equals(ratio.label)) {
-            return;
+        int shortSide = Math.min(customWidth, customHeight);
+        if (option.value >= 1f) {
+            customHeight = shortSide;
+            customWidth = Math.round(shortSide * option.value);
+        } else {
+            customWidth = shortSide;
+            customHeight = Math.round(shortSide / option.value);
         }
+        int[] normalized = CropMath.outputSizeExact(customWidth, customHeight);
+        customWidth = normalized[0];
+        customHeight = normalized[1];
         ratio = option;
-        prefs.edit().putString(KEY_RATIO, ratio.label).apply();
+        prefs.edit().putString(KEY_RATIO, ratio.label)
+                .putString(KEY_CUSTOM_SIZE, customWidth + "x" + customHeight).apply();
+        sizeInput.setText(customWidth + "x" + customHeight);
         previewView.setTemplateRatio(ratio.value);
+        resetCropForNewRatio();
         updateRatioChips();
         refreshUi();
     }
 
-    private void setQuality(int quality) {
-        if (quality == shortSide || !CropMath.isSupportedQuality(quality)) {
+    /**
+     * A new template shape starts from the centre at 1x. Keeping an old pan would leave the
+     * frame pushed to an edge of the video.
+     */
+    private void resetCropForNewRatio() {
+        if (selected != null) {
+            selected.zoom = 1f;
+            selected.panX = 0f;
+            selected.panY = 0f;
+        }
+        previewView.setCropParams(1f, 0f, 0f);
+        updateCropUi();
+    }
+
+    /** The closest preset chip for a size, or an unnamed ratio when nothing matches. */
+    private static CropMath.Ratio ratioForSize(int width, int height) {
+        float value = (float) width / height;
+        for (CropMath.Ratio preset : CropMath.RATIOS) {
+            if (Math.abs(preset.value - value) < 0.002f) {
+                return preset;
+            }
+        }
+        return new CropMath.Ratio(width + "x" + height, value);
+    }
+
+    private void setupTemplateControls() {
+        sizeInput = findViewById(R.id.sizeInput);
+        trimSlider = findViewById(R.id.trimSlider);
+        trimInfo = findViewById(R.id.trimInfo);
+
+        sizeInput.setText(customWidth + "x" + customHeight);
+        sizeInput.setOnFocusChangeListener((v, hasFocus) -> {
+            if (!hasFocus) {
+                applySizeInput();
+            }
+        });
+        sizeInput.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                sizeInput.clearFocus();
+                applySizeInput();
+                return true;
+            }
+            return false;
+        });
+
+        trimSlider.setListener(new VideoTrimSlider.Listener() {
+            @Override
+            public void onRangeChanged(long startMs, long endMs) {
+                if (selected == null) {
+                    return;
+                }
+                selected.trimStartMs = startMs;
+                selected.trimEndMs = endMs;
+                updateTrimInfo();
+            }
+
+            @Override
+            public void onScrubStarted() {
+                if (player != null && player.isPlaying()) {
+                    player.pause();
+                }
+            }
+
+            @Override
+            public void onRangeCommitted(long startMs, long endMs) {
+                if (selected == null) {
+                    return;
+                }
+                selected.trimStartMs = startMs;
+                selected.trimEndMs = endMs;
+                if (player != null) {
+                    // Restart the preview inside the new window so playback starts at the left handle.
+                    player.setMediaItem(buildPreviewMediaItem(selected));
+                    player.prepare();
+                }
+                refreshUi();
+            }
+        });
+        updateTrimUi();
+    }
+
+    private void applySizeInput() {
+        int[] parsed = CropMath.parseCustomSize(sizeInput.getText().toString());
+        if (parsed == null) {
+            sizeInput.setText(customWidth + "x" + customHeight);
+            Toast.makeText(this, "Введите размер как 480x480 — от "
+                    + CropMath.MIN_SIDE + " до " + CropMath.MAX_SIDE, Toast.LENGTH_SHORT).show();
             return;
         }
-        shortSide = quality;
-        prefs.edit().putInt(KEY_QUALITY, shortSide).apply();
-        updateQualityChips();
+        if (parsed[0] == customWidth && parsed[1] == customHeight) {
+            sizeInput.setText(customWidth + "x" + customHeight);
+            return;
+        }
+        customWidth = parsed[0];
+        customHeight = parsed[1];
+        ratio = ratioForSize(customWidth, customHeight);
+        prefs.edit().putString(KEY_CUSTOM_SIZE, customWidth + "x" + customHeight)
+                .putString(KEY_RATIO, ratio.label).apply();
+        sizeInput.setText(customWidth + "x" + customHeight);
+        previewView.setTemplateRatio(ratio.value);
+        resetCropForNewRatio();
+        updateRatioChips();
         refreshUi();
+    }
+
+    /** Pushes the selected clip's duration and trim window into the slider. */
+    private void syncTrimSlider() {
+        if (trimSlider == null) {
+            return;
+        }
+        if (selected == null || selected.durationMs <= 0) {
+            trimSlider.setDuration(0L);
+            trimSlider.setStrip(null);
+            trimSlider.setGestureEnabled(false);
+            trimSlider.invalidate();
+            return;
+        }
+        trimSlider.setDuration(selected.durationMs);
+        trimSlider.setGestureEnabled(!rendering);
+        if (selected.hasTrim()) {
+            long[] window = selected.effectiveTrim();
+            trimSlider.setRange(window[0], window[1]);
+        } else {
+            trimSlider.clearSelection();
+        }
+        loadTrimStrip(selected);
+    }
+
+    /**
+     * Builds the filmstrip for a clip. Frames are decoded off the main thread, one per second, so
+     * the user can pick the cut by looking at pictures instead of typing seconds.
+     */
+    private void loadTrimStrip(VideoItem item) {
+        trimSlider.setStrip(null);
+        final long generation = ++trimStripGeneration;
+        final long duration = item.durationMs;
+        final Uri uri = item.uri;
+        final int rotation = item.rotation;
+        if (duration <= 0) {
+            return;
+        }
+        if (mediaExecutor == null) {
+            return;
+        }
+        final long stepMs = Math.max(1000L, duration / TRIM_STRIP_MAX_FRAMES);
+        final int frameCount = (int) Math.min(TRIM_STRIP_MAX_FRAMES, duration / stepMs + 1);
+        mediaExecutor.execute(() -> {
+            List<Bitmap> frames = new ArrayList<>(frameCount);
+            MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+            try {
+                retriever.setDataSource(this, uri);
+                for (int i = 0; i < frameCount; i++) {
+                    long timeUs = Math.min(duration - 1L, i * stepMs) * 1000L;
+                    Bitmap frame = null;
+                    try {
+                        frame = retriever.getScaledFrameAtTime(
+                                timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                                TRIM_STRIP_FRAME_WIDTH, TRIM_STRIP_FRAME_HEIGHT);
+                    } catch (Exception ignored) {
+                        // Leave this slot empty and keep going.
+                    }
+                    if (frame == null) {
+                        continue;
+                    }
+                    if (rotation == 90 || rotation == 270) {
+                        Matrix matrix = new Matrix();
+                        matrix.postRotate(rotation);
+                        Bitmap rotated = Bitmap.createBitmap(
+                                frame, 0, 0, frame.getWidth(), frame.getHeight(), matrix, true);
+                        frame.recycle();
+                        frame = rotated;
+                    }
+                    frames.add(frame);
+                }
+            } finally {
+                try {
+                    retriever.release();
+                } catch (Exception ignored) {
+                    // Nothing else to release.
+                }
+            }
+            final List<Bitmap> result = frames;
+            mainHandler.post(() -> {
+                if (generation == trimStripGeneration && selected == item && trimSlider != null) {
+                    trimSlider.setStrip(new FrameStrip(result));
+                } else {
+                    for (Bitmap frame : result) {
+                        frame.recycle();
+                    }
+                }
+            });
+        });
+    }
+
+    /** Adapter that hands decoded frames to the slider, one per rail position. */
+    private static final class FrameStrip implements VideoTrimSlider.Strip {
+        private final List<Bitmap> frames;
+
+        FrameStrip(List<Bitmap> frames) {
+            this.frames = frames;
+        }
+
+        @Override
+        public int frameCount() {
+            return frames.size();
+        }
+
+        @Override
+        public Bitmap getFrame(int index) {
+            return index >= 0 && index < frames.size() ? frames.get(index) : null;
+        }
+    }
+
+    private void updateTrimUi() {
+        syncTrimSlider();
+        updateTrimInfo();
+    }
+
+    private void updateTrimInfo() {
+        if (trimInfo == null) {
+            return;
+        }
+        if (selected == null || !selected.hasTrim()) {
+            trimInfo.setText("Весь ролик");
+            return;
+        }
+        long[] window = selected.effectiveTrim();
+        trimInfo.setText(VideoItem.durationLabel(window[1] - window[0])
+                + " · " + VideoItem.durationLabel(window[0])
+                + "–" + VideoItem.durationLabel(window[1]));
     }
 
     private void updateRatioChips() {
         for (RatioChip chip : ratioChips) {
-            boolean isSelected = chip.ratio.label.equals(ratio.label);
+            boolean isSelected = Math.abs(chip.ratio.value - ratio.value) < 0.002f;
             chip.chip.setSelected(isSelected);
             chip.label.setSelected(isSelected);
             chip.chip.setEnabled(!rendering);
             chip.chip.setAlpha(rendering ? 0.4f : 1f);
             chip.glyph.setGlyphColor(getColor(isSelected ? R.color.accent_ink : R.color.text_primary));
         }
-    }
-
-    private void updateQualityChips() {
-        for (Map.Entry<Integer, TextView> entry : qualityViews.entrySet()) {
-            TextView view = entry.getValue();
-            view.setSelected(entry.getKey() == shortSide);
-            view.setEnabled(!rendering);
-            view.setAlpha(rendering ? 0.4f : 1f);
-        }
-        qualityGroup.setAlpha(rendering ? 0.7f : 1f);
     }
 
     /** Recomputes every enabled/visible state from the current screen state. */
@@ -462,7 +702,16 @@ public class MainActivity extends ComponentActivity {
         }
 
         updateRatioChips();
-        updateQualityChips();
+
+        View framePanel = findViewById(R.id.framePanel);
+        framePanel.setVisibility(hasItems && idle ? View.VISIBLE : View.GONE);
+        sizeInput.setEnabled(idle);
+        sizeInput.setAlpha(idle ? 1f : 0.4f);
+        boolean trimActive = hasItems && idle && selected != null;
+        if (trimSlider != null) {
+            trimSlider.setGestureEnabled(trimActive);
+        }
+        updateTrimInfo();
 
         queueCount.setText(String.valueOf(items.size()));
         boolean canAdd = !rendering && !preparing;
@@ -495,14 +744,20 @@ public class MainActivity extends ComponentActivity {
             renderButton.setAlpha(0.55f);
             summaryText.setText("Подготовка видео · " + preparingDone + " из " + Math.max(1, preparingTotal));
         } else if (hasItems) {
-            int[] output = CropMath.outputSize(ratio.value, shortSide);
             renderButton.setEnabled(true);
             renderButton.setBackgroundResource(R.drawable.bg_primary_button);
             renderButton.setTextColor(getColor(R.color.accent_ink));
             renderButton.setText(items.size() == 1 ? "Рендерить видео" : "Рендерить " + items.size() + " видео");
             renderButton.setAlpha(1f);
-            summaryText.setText(items.size() + " видео · " + ratio.label + " · "
-                    + output[0] + " × " + output[1]);
+            String frameInfo = customWidth + " × " + customHeight;
+            String trimSummary = "";
+            if (selected != null && selected.hasTrim()) {
+                long[] window = selected.effectiveTrim();
+                if (window[1] > window[0]) {
+                    trimSummary = " · кусок " + VideoItem.durationLabel(window[1] - window[0]);
+                }
+            }
+            summaryText.setText(items.size() + " видео · " + frameInfo + trimSummary);
         } else {
             renderButton.setEnabled(false);
             renderButton.setBackgroundResource(R.drawable.bg_primary_button);
@@ -562,11 +817,8 @@ public class MainActivity extends ComponentActivity {
             if (uri == null) {
                 continue;
             }
-            try {
-                getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            } catch (Exception ignored) {
-                // Some providers do not offer persistable grants; reading still works for this session.
-            }
+            // The queue is not restored between launches, so a temporary read grant from the
+            // picker is enough. Persisting grants here would slowly exhaust the system limit.
             if (!alreadyInQueue.contains(uri) && seen.add(uri)) {
                 toLoad.add(uri);
             }
@@ -591,6 +843,9 @@ public class MainActivity extends ComponentActivity {
 
     private void onVideoPrepared(PreparedVideo prepared) {
         if (isFinishing() || isDestroyed()) {
+            if (prepared.item != null && prepared.item.thumbnail != null) {
+                prepared.item.thumbnail.recycle();
+            }
             return;
         }
         if (prepared.item != null) {
@@ -602,6 +857,7 @@ public class MainActivity extends ComponentActivity {
             rebuildClipCards(true);
             if (first) {
                 reloadPreview();
+                updateTrimUi();
             }
         } else {
             String name = prepared.name != null ? prepared.name : "видео";
@@ -617,6 +873,7 @@ public class MainActivity extends ComponentActivity {
 
     private PreparedVideo loadVideo(Uri uri) {
         String displayName = null;
+        Bitmap frame = null;
         MediaMetadataRetriever retriever = new MediaMetadataRetriever();
         try {
             displayName = queryDisplayName(uri);
@@ -638,33 +895,16 @@ public class MainActivity extends ComponentActivity {
             int duration = Math.max(0, parseInt(
                     retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)));
 
-            Bitmap frame = null;
-            try {
-                frame = retriever.getFrameAtTime();
-            } catch (Exception ignored) {
-                // Try a key frame near the start below.
-            }
-            if (frame == null) {
-                try {
-                    frame = retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
-                } catch (Exception ignored) {
-                    // Try one second in below.
-                }
-            }
-            if (frame == null) {
-                try {
-                    frame = retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
-                } catch (Exception ignored) {
-                    // Handled below.
-                }
-            }
+            frame = loadThumbnail(retriever, 360, 360);
             if (frame == null) {
                 return PreparedVideo.failure(displayName, "не удалось прочитать кадр");
             }
 
-            // Some Android versions rotate the extracted frame, some do not. Rotate only when the
-            // bitmap is still in landscape while the display orientation is portrait.
-            if (swap && frame.getWidth() > frame.getHeight()) {
+            // MediaMetadataRetriever normally applies rotation, but some devices return the raw
+            // frame. Rotate only when the bitmap orientation differs from the display orientation.
+            boolean frameLandscape = frame.getWidth() > frame.getHeight();
+            boolean displayLandscape = displayWidth > displayHeight;
+            if (swap && frame.getWidth() != frame.getHeight() && frameLandscape != displayLandscape) {
                 Matrix matrix = new Matrix();
                 matrix.postRotate(rotation);
                 Bitmap rotated = Bitmap.createBitmap(
@@ -681,6 +921,9 @@ public class MainActivity extends ComponentActivity {
                     uri, displayName, title, displayWidth, displayHeight, duration, rotation, frame);
             return PreparedVideo.success(item);
         } catch (Exception e) {
+            if (frame != null && !frame.isRecycled()) {
+                frame.recycle();
+            }
             return PreparedVideo.failure(displayName, "файл повреждён или недоступен");
         } finally {
             try {
@@ -689,6 +932,48 @@ public class MainActivity extends ComponentActivity {
                 // Nothing else to release.
             }
         }
+    }
+
+    /**
+     * Decodes a small thumbnail instead of a full-resolution frame, which keeps memory use low
+     * for 4K/8K sources. Falls back to a full frame and scales it if scaled decoding fails.
+     */
+    private static Bitmap loadThumbnail(MediaMetadataRetriever retriever, int targetWidth, int targetHeight) {
+        try {
+            Bitmap scaled = retriever.getScaledFrameAtTime(
+                    0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, targetWidth, targetHeight);
+            if (scaled != null) {
+                return scaled;
+            }
+        } catch (Exception ignored) {
+            // Try later key frames below.
+        }
+        try {
+            Bitmap scaled = retriever.getScaledFrameAtTime(
+                    1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, targetWidth, targetHeight);
+            if (scaled != null) {
+                return scaled;
+            }
+        } catch (Exception ignored) {
+            // Fall back to the full-size decoder.
+        }
+        Bitmap frame = null;
+        try {
+            frame = retriever.getFrameAtTime();
+        } catch (Exception ignored) {
+            // Try a key frame near the start below.
+        }
+        if (frame == null) {
+            try {
+                frame = retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+            } catch (Exception ignored) {
+                // Return null if no frame can be decoded.
+            }
+        }
+        if (frame != null) {
+            frame = scaleThumbnail(frame, 360);
+        }
+        return frame;
     }
 
     private String queryDisplayName(Uri uri) {
@@ -879,6 +1164,7 @@ public class MainActivity extends ComponentActivity {
         }
         reloadPreview();
         updateClipSelection();
+        updateTrimUi();
         refreshUi();
     }
 
@@ -910,8 +1196,12 @@ public class MainActivity extends ComponentActivity {
                 releasePlayer();
                 previewView.setClip(null);
             }
+            updateTrimUi();
         }
         rebuildClipCards(false);
+        if (item.thumbnail != null && !item.thumbnail.isRecycled()) {
+            item.thumbnail.recycle();
+        }
         refreshUi();
     }
 
@@ -923,10 +1213,25 @@ public class MainActivity extends ComponentActivity {
         }
         createPlayer();
         previewView.setClip(selected);
-        player.setMediaItem(MediaItem.fromUri(selected.uri));
+        player.setMediaItem(buildPreviewMediaItem(selected));
         player.prepare();
         updateCropUi();
         updatePlayUi(false);
+    }
+
+    /** Preview plays only the selected window, so it matches what the render will save. */
+    private MediaItem buildPreviewMediaItem(VideoItem item) {
+        MediaItem.Builder builder = new MediaItem.Builder().setUri(item.uri);
+        if (item.hasTrim()) {
+            long[] window = item.effectiveTrim();
+            if (window[1] > window[0]) {
+                builder.setClippingConfiguration(new MediaItem.ClippingConfiguration.Builder()
+                        .setStartPositionMs(window[0])
+                        .setEndPositionMs(window[1])
+                        .build());
+            }
+        }
+        return builder.build();
     }
 
     private void createPlayer() {
@@ -939,6 +1244,14 @@ public class MainActivity extends ComponentActivity {
             @Override
             public void onIsPlayingChanged(boolean isPlaying) {
                 updatePlayUi(isPlaying);
+            }
+
+            @Override
+            public void onPlayerError(PlaybackException error) {
+                if (rendering || isFinishing() || isDestroyed()) {
+                    return;
+                }
+                previewView.showError();
             }
         });
         previewView.setPlayer(player);
@@ -977,8 +1290,15 @@ public class MainActivity extends ComponentActivity {
         selected.zoom = 1f;
         selected.panX = 0f;
         selected.panY = 0f;
+        selected.clearTrim();
+        if (player != null) {
+            player.setMediaItem(buildPreviewMediaItem(selected));
+            player.prepare();
+        }
         previewView.setCropParams(1f, 0f, 0f);
+        updateTrimUi();
         updateCropUi();
+        refreshUi();
     }
 
     private void applyCropToAll() {
@@ -1020,7 +1340,7 @@ public class MainActivity extends ComponentActivity {
         renderKicker.setText("РЕНДЕР 1 ИЗ " + items.size());
         renderFile.setText(items.get(0).displayName);
         refreshUi();
-        renderer.start(items, ratio, shortSide);
+        renderer.start(items, customWidth, customHeight);
     }
 
     private void confirmCancelRender() {
@@ -1052,6 +1372,18 @@ public class MainActivity extends ComponentActivity {
     private void finishRender(int success, int failed) {
         rendering = false;
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (activityStarted) {
+            completeFinishedUi(success, failed);
+        } else {
+            // The render can finish while the app is in the background. Reload the preview and
+            // show the result dialog only when the screen is visible again.
+            pendingResultSuccess = success;
+            pendingResultFailed = failed;
+            refreshUi();
+        }
+    }
+
+    private void completeFinishedUi(int success, int failed) {
         if (selected != null) {
             reloadPreview();
         }
@@ -1114,7 +1446,7 @@ public class MainActivity extends ComponentActivity {
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         try {
             startActivity(intent);
-        } catch (ActivityNotFoundException e) {
+        } catch (ActivityNotFoundException | SecurityException e) {
             Toast.makeText(this, "Не нашлось приложения для просмотра видео", Toast.LENGTH_SHORT).show();
         }
     }
@@ -1124,7 +1456,21 @@ public class MainActivity extends ComponentActivity {
     // ---------------------------------------------------------------------------------------------
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        activityStarted = true;
+        if (pendingResultSuccess >= 0) {
+            int success = pendingResultSuccess;
+            int failed = pendingResultFailed;
+            pendingResultSuccess = -1;
+            pendingResultFailed = 0;
+            completeFinishedUi(success, failed);
+        }
+    }
+
+    @Override
     protected void onStop() {
+        activityStarted = false;
         if (!rendering && player != null && player.isPlaying()) {
             player.pause();
         }
@@ -1141,6 +1487,12 @@ public class MainActivity extends ComponentActivity {
         }
         releasePlayer();
         mainHandler.removeCallbacksAndMessages(null);
+        for (VideoItem item : items) {
+            if (item.thumbnail != null && !item.thumbnail.isRecycled()) {
+                item.thumbnail.recycle();
+            }
+        }
+        items.clear();
         super.onDestroy();
     }
 }

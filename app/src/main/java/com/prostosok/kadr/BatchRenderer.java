@@ -68,6 +68,9 @@ public final class BatchRenderer {
         public final float zoom;
         public final float panX;
         public final float panY;
+        public final long trimStartMs;
+        public final long trimEndMs;
+        private final long durationMs;
 
         Job(VideoItem item) {
             this.uri = item.uri;
@@ -78,6 +81,13 @@ public final class BatchRenderer {
             this.zoom = item.zoom;
             this.panX = item.panX;
             this.panY = item.panY;
+            this.trimStartMs = item.trimStartMs;
+            this.trimEndMs = item.trimEndMs;
+            this.durationMs = item.durationMs;
+        }
+
+        long durationMs() {
+            return durationMs;
         }
     }
 
@@ -86,8 +96,8 @@ public final class BatchRenderer {
     private static final class Run {
         final int id;
         final List<Job> jobs;
-        final CropMath.Ratio ratio;
-        final int shortSide;
+        final int templateWidth;
+        final int templateHeight;
 
         int index;
         int success;
@@ -100,11 +110,11 @@ public final class BatchRenderer {
         Transformer transformer;
         String tempPath;
 
-        Run(int id, List<Job> jobs, CropMath.Ratio ratio, int shortSide) {
+        Run(int id, List<Job> jobs, int templateWidth, int templateHeight) {
             this.id = id;
             this.jobs = jobs;
-            this.ratio = ratio;
-            this.shortSide = shortSide;
+            this.templateWidth = templateWidth;
+            this.templateHeight = templateHeight;
         }
     }
 
@@ -122,18 +132,18 @@ public final class BatchRenderer {
         this.callback = callback;
     }
 
-    public void start(List<VideoItem> items, CropMath.Ratio ratio, int shortSide) {
+    public void start(List<VideoItem> items, int templateWidth, int templateHeight) {
         final List<Job> jobs = new ArrayList<>(items.size());
         for (VideoItem item : items) {
             jobs.add(new Job(item));
         }
-        final CropMath.Ratio ratioSnapshot = ratio;
-        final int shortSideSnapshot = shortSide;
+        final int widthSnapshot = templateWidth;
+        final int heightSnapshot = templateHeight;
         mainHandler.post(() -> {
             if (currentRun != null && currentRun.running) {
                 return;
             }
-            Run run = new Run(++runCounter, jobs, ratioSnapshot, shortSideSnapshot);
+            Run run = new Run(++runCounter, jobs, widthSnapshot, heightSnapshot);
             currentRun = run;
             next(run);
         });
@@ -166,8 +176,9 @@ public final class BatchRenderer {
 
         try {
             CropMath.CropRect crop = CropMath.cropRect(
-                    job.width, job.height, run.ratio.value, job.zoom, job.panX, job.panY);
-            int[] output = CropMath.outputSize(run.ratio.value, run.shortSide);
+                    job.width, job.height, (float) run.templateWidth / run.templateHeight,
+                    job.zoom, job.panX, job.panY);
+            int[] output = CropMath.outputSizeExact(run.templateWidth, run.templateHeight);
 
             List<Effect> videoEffects = new ArrayList<>(2);
             videoEffects.add(new Crop(crop.left, crop.right, crop.bottom, crop.top));
@@ -175,7 +186,17 @@ public final class BatchRenderer {
                     output[0], output[1], Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP));
             Effects effects = new Effects(Collections.emptyList(), videoEffects);
 
-            MediaItem mediaItem = MediaItem.fromUri(job.uri);
+            MediaItem.Builder mediaBuilder = new MediaItem.Builder().setUri(job.uri);
+            if (job.trimStartMs > 0 || job.trimEndMs > 0) {
+                long[] window = CropMath.trimWindow(job.trimStartMs, job.trimEndMs, job.durationMs());
+                if (window[1] > window[0]) {
+                    mediaBuilder.setClippingConfiguration(new MediaItem.ClippingConfiguration.Builder()
+                            .setStartPositionMs(window[0])
+                            .setEndPositionMs(window[1])
+                            .build());
+                }
+            }
+            MediaItem mediaItem = mediaBuilder.build();
             EditedMediaItem editedMediaItem =
                     new EditedMediaItem.Builder(mediaItem).setEffects(effects).build();
 
@@ -245,6 +266,7 @@ public final class BatchRenderer {
             return;
         }
         run.awaitingCallback = false;
+        run.transformer = null;
         stopProgressPolling();
         final String path = run.tempPath;
 
@@ -374,6 +396,9 @@ public final class BatchRenderer {
         if (path == null) {
             throw new IOException("Не удалось сохранить видео в галерею.");
         }
+        if (run.cancelled) {
+            throw new IOException("Рендер остановлен.");
+        }
         String base = sanitizeBase(job.title);
         String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
         String fileName = "kadr_" + base + "_" + stamp + ".mp4";
@@ -392,23 +417,36 @@ public final class BatchRenderer {
         }
 
         boolean saved = false;
-        try (InputStream in = new FileInputStream(path);
-                OutputStream out = resolver.openOutputStream(uri, "w")) {
-            if (out == null) {
-                throw new IOException("Не удалось открыть файл в галерее.");
-            }
-            byte[] buffer = new byte[64 * 1024];
-            int read;
-            while ((read = in.read(buffer)) > 0) {
-                if (run.cancelled) {
-                    throw new IOException("Рендер остановлен.");
+        try {
+            // Close both streams before publishing the file, otherwise some providers may expose
+            // an incomplete video in the gallery.
+            try (InputStream in = new FileInputStream(path);
+                    OutputStream out = resolver.openOutputStream(uri, "w")) {
+                if (out == null) {
+                    throw new IOException("Не удалось открыть файл в галерее.");
                 }
-                out.write(buffer, 0, read);
+                byte[] buffer = new byte[64 * 1024];
+                int read;
+                while ((read = in.read(buffer)) > 0) {
+                    if (run.cancelled) {
+                        throw new IOException("Рендер остановлен.");
+                    }
+                    out.write(buffer, 0, read);
+                }
+                out.flush();
             }
-            out.flush();
+            if (run.cancelled) {
+                throw new IOException("Рендер остановлен.");
+            }
             ContentValues done = new ContentValues();
             done.put(MediaStore.Video.Media.IS_PENDING, 0);
-            resolver.update(uri, done, null, null);
+            int updated = resolver.update(uri, done, null, null);
+            if (updated <= 0) {
+                throw new IOException("Не удалось сохранить видео в галерею.");
+            }
+            if (run.cancelled) {
+                throw new IOException("Рендер остановлен.");
+            }
             saved = true;
             return uri;
         } finally {

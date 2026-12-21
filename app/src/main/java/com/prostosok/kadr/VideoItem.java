@@ -17,6 +17,18 @@ public final class VideoItem {
     public float zoom = 1f;
     public float panX = 0f;
     public float panY = 0f;
+    /** Trim window in milliseconds; {@link CropMath#USE_FULL_DURATION} keeps the whole video. */
+    public long trimStartMs = CropMath.USE_FULL_DURATION;
+    public long trimEndMs = CropMath.USE_FULL_DURATION;
+
+    public boolean hasTrim() {
+        return trimStartMs > 0 || trimEndMs > 0;
+    }
+
+    public void clearTrim() {
+        trimStartMs = CropMath.USE_FULL_DURATION;
+        trimEndMs = CropMath.USE_FULL_DURATION;
+    }
 
     public VideoItem(
             Uri uri,
@@ -38,10 +50,27 @@ public final class VideoItem {
     }
 
     public String durationLabel() {
-        if (durationMs <= 0) {
+        return durationLabel(durationMs);
+    }
+
+    public String trimLabel() {
+        if (!hasTrim()) {
+            return null;
+        }
+        long[] window = effectiveTrim();
+        return durationLabel(window[1] - window[0])
+                + "  ·  " + durationLabel(window[0]) + "–" + durationLabel(window[1]);
+    }
+
+    public long[] effectiveTrim() {
+        return CropMath.trimWindow(trimStartMs, trimEndMs, durationMs);
+    }
+
+    public static String durationLabel(long durationMsValue) {
+        if (durationMsValue <= 0) {
             return "—";
         }
-        int totalSeconds = Math.round(durationMs / 1000f);
+        int totalSeconds = (int) Math.round(durationMsValue / 1000f);
         int hours = totalSeconds / 3600;
         int minutes = (totalSeconds % 3600) / 60;
         int seconds = totalSeconds % 60;

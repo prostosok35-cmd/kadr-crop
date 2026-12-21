@@ -1,0 +1,555 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Кадр — пакетная обрезка видео под один шаблон</title>
+<meta name="description" content="Кадр — Android-приложение для пакетной обрезки видео. Один шаблон, своё кадрирование для каждого ролика, последовательный рендер и сохранение в галерею.">
+<meta name="theme-color" content="#0B0C0F">
+<style>
+:root{
+  --bg:#090a0c;
+  --bg-soft:#101217;
+  --surface:#14171d;
+  --surface-2:#1b1f27;
+  --line:#262c36;
+  --line-2:#343c4a;
+  --text:#f4f5f7;
+  --muted:#a2aab8;
+  --dim:#727b8c;
+  --accent:#d9ff57;
+  --accent-2:#bff03b;
+  --ink:#101408;
+  --radius:22px;
+  --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{
+  margin:0;
+  background:var(--bg);
+  color:var(--text);
+  font-family:var(--sans);
+  -webkit-font-smoothing:antialiased;
+  overflow-x:hidden;
+}
+a{color:inherit}
+img,svg{display:block}
+::selection{background:var(--accent);color:var(--ink)}
+
+.bg-grid{
+  position:fixed;inset:0;z-index:-3;pointer-events:none;
+  background-image:linear-gradient(rgba(255,255,255,.035) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.035) 1px,transparent 1px);
+  background-size:64px 64px;
+  mask-image:radial-gradient(ellipse 90% 65% at 50% 0%,#000 35%,transparent 85%);
+  -webkit-mask-image:radial-gradient(ellipse 90% 65% at 50% 0%,#000 35%,transparent 85%);
+}
+.glow{position:fixed;border-radius:50%;filter:blur(110px);z-index:-2;pointer-events:none;opacity:.5}
+.glow-a{width:560px;height:560px;background:#4d6b14;top:-260px;left:-160px}
+.glow-b{width:620px;height:620px;background:#263447;top:120px;right:-280px;opacity:.65}
+
+.wrap{width:min(1180px,calc(100% - 40px));margin:0 auto}
+
+/* header */
+header{position:relative;z-index:5;padding:22px 0}
+.nav{display:flex;align-items:center;justify-content:space-between;gap:16px}
+.brand{display:flex;align-items:center;gap:12px;text-decoration:none}
+.brand-mark{
+  width:40px;height:40px;border-radius:12px;display:grid;place-items:center;
+  background:linear-gradient(135deg,#e7ff7c,#c4f13b);color:var(--ink);
+  font-weight:900;font-size:20px;line-height:1;letter-spacing:-.04em;
+  box-shadow:0 8px 24px rgba(217,255,87,.18);
+}
+.brand-name{font-weight:900;font-size:19px;letter-spacing:.14em;line-height:1}
+.brand-sub{font-size:11px;color:var(--muted);margin-top:4px;line-height:1}
+.nav-links{display:flex;align-items:center;gap:10px}
+.nav-link{
+  text-decoration:none;font-size:13px;font-weight:600;color:var(--muted);
+  padding:10px 14px;border-radius:12px;border:1px solid transparent;transition:.2s;
+}
+.nav-link:hover{color:var(--text);border-color:var(--line);background:rgba(255,255,255,.03)}
+.nav-link.ghost-accent{color:var(--accent);border-color:rgba(217,255,87,.28);background:rgba(217,255,87,.06)}
+.nav-link.ghost-accent:hover{background:rgba(217,255,87,.12);border-color:rgba(217,255,87,.5)}
+
+/* hero */
+.hero{position:relative;padding:54px 0 40px}
+.hero-grid{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,.95fr);gap:52px;align-items:center}
+.eyebrow{
+  display:inline-flex;align-items:center;gap:9px;flex-wrap:wrap;
+  padding:7px 12px 7px 9px;border-radius:999px;border:1px solid var(--line);
+  background:rgba(20,23,29,.72);font-size:11px;letter-spacing:.09em;text-transform:uppercase;
+  color:var(--muted);font-family:var(--mono);
+}
+.eyebrow .dot{width:7px;height:7px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 4px rgba(217,255,87,.12)}
+h1{
+  margin:22px 0 20px;font-size:clamp(40px,6.2vw,78px);line-height:.95;
+  letter-spacing:-.055em;font-weight:900;text-wrap:balance;
+}
+h1 em{font-style:normal;color:var(--accent)}
+.lead{font-size:clamp(16px,1.35vw,18px);line-height:1.6;color:var(--muted);max-width:57ch;margin:0 0 28px}
+.lead strong{color:var(--text);font-weight:600}
+.cta-row{display:flex;flex-wrap:wrap;align-items:center;gap:14px;margin-bottom:18px}
+.btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:11px;
+  min-height:58px;padding:0 24px;border-radius:18px;text-decoration:none;
+  font-weight:800;font-size:16px;letter-spacing:.005em;transition:transform .18s ease,box-shadow .18s ease,background .18s ease;
+}
+.btn-primary{
+  color:var(--ink);background:linear-gradient(120deg,#e7ff7c,#c4f03c);
+  box-shadow:0 12px 34px rgba(196,240,60,.2);
+}
+.btn-primary:hover{transform:translateY(-2px);box-shadow:0 16px 40px rgba(196,240,60,.3)}
+.btn-primary:active{transform:translateY(0)}
+.btn svg{width:19px;height:19px;flex:none}
+.btn-secondary{
+  color:var(--text);border:1px solid var(--line);background:rgba(20,23,29,.7);
+}
+.btn-secondary:hover{border-color:var(--line-2);background:var(--surface-2)}
+.btn small{font-size:11px;font-weight:700;opacity:.65;letter-spacing:.02em;font-family:var(--mono)}
+.hash{
+  display:flex;align-items:center;gap:9px;flex-wrap:wrap;font-family:var(--mono);
+  font-size:11px;color:var(--dim);line-height:1.5;
+}
+.hash code{color:var(--muted);background:rgba(255,255,255,.035);padding:4px 7px;border-radius:7px;word-break:break-all}
+.facts{display:flex;gap:26px;flex-wrap:wrap;margin-top:30px;padding-top:24px;border-top:1px solid rgba(255,255,255,.07)}
+.fact b{display:block;font-size:25px;line-height:1;letter-spacing:-.04em;color:var(--text)}
+.fact span{display:block;margin-top:7px;color:var(--dim);font-size:11px;letter-spacing:.08em;text-transform:uppercase;font-family:var(--mono)}
+
+/* phone */
+.phone-wrap{position:relative;display:flex;justify-content:center;padding:10px 0 12px}
+.phone-wrap::before{
+  content:"";position:absolute;width:420px;height:420px;border-radius:50%;
+  background:radial-gradient(circle,rgba(217,255,87,.16),transparent 65%);
+  top:50%;left:50%;transform:translate(-50%,-50%);filter:blur(10px);z-index:-1;
+}
+.phone{
+  width:min(328px,86vw);border-radius:46px;padding:10px;
+  background:linear-gradient(145deg,#30343c,#14161a 32%,#0b0c0e 70%,#282c33);
+  box-shadow:0 50px 100px rgba(0,0,0,.6),0 0 0 1px rgba(255,255,255,.08) inset,0 2px 0 rgba(255,255,255,.08);
+  transform:rotate(1.6deg);
+  animation:float 7s ease-in-out infinite;
+}
+@keyframes float{0%,100%{transform:rotate(1.6deg) translateY(0)}50%{transform:rotate(1.6deg) translateY(-9px)}}
+.screen{
+  border-radius:37px;overflow:hidden;background:linear-gradient(180deg,#11141b,#0a0b0e 62%);
+  border:1px solid rgba(255,255,255,.06);padding:0 12px 13px;position:relative;
+}
+.screen::before{
+  content:"";position:absolute;top:8px;left:50%;transform:translateX(-50%);
+  width:76px;height:20px;border-radius:999px;background:#050607;z-index:4;
+  box-shadow:0 0 0 1px rgba(255,255,255,.05);
+}
+.statusbar{height:34px;display:flex;align-items:center;justify-content:space-between;padding:0 7px;font-size:9px;color:#8992a2;font-family:var(--mono);letter-spacing:.04em}
+.statusbar b{color:#dfe3ea;font-weight:600}
+.app-head{display:flex;align-items:center;gap:8px;padding:5px 2px 10px}
+.app-logo{width:28px;height:28px;border-radius:9px;background:linear-gradient(135deg,#e7ff7c,#c4f13b);color:var(--ink);display:grid;place-items:center;font-weight:900;font-size:14px}
+.app-title{font-weight:900;font-size:14px;letter-spacing:.12em;line-height:1}
+.app-sub{font-size:8px;color:#8e97a7;margin-top:3px;line-height:1}
+.app-version{margin-left:auto;font:9px var(--mono);color:#687181}
+.tpl-row{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:7px}
+.tpl-label{font:700 8px var(--mono);letter-spacing:.14em;color:#6f7889}
+.quality{display:flex;padding:2px;border-radius:8px;border:1px solid #262c36;background:#12151b;gap:1px}
+.quality span{font:600 8px var(--sans);color:#8f98a8;padding:4px 6px;border-radius:6px}
+.quality span.on{color:var(--accent);background:#29313e;box-shadow:0 0 0 1px #3c485a}
+.chips{display:flex;gap:5px;margin-bottom:10px;overflow:hidden}
+.chip{
+  flex:none;display:flex;align-items:center;gap:4px;padding:5px 7px;border-radius:9px;
+  border:1px solid #29303b;background:#151920;font-size:9px;font-weight:700;color:#dde1e8;
+}
+.chip i{display:block;width:9px;height:9px;border:1.2px solid currentColor;border-radius:2px}
+.chip i.r45{height:11px;width:8.8px}.chip i.r916{height:12px;width:6.8px}.chip i.r169{height:6.5px;width:11px}
+.chip.on{background:linear-gradient(120deg,#e7ff7c,#c5f13d);border-color:transparent;color:var(--ink);padding-left:8px;padding-right:9px}
+.chip.on i.r1{width:10px;height:10px}
+.stage{
+  position:relative;height:222px;border-radius:17px;overflow:hidden;display:grid;place-items:center;
+  background:linear-gradient(145deg,#1d222c,#101319 62%);
+  border:1px solid #2a313d;
+}
+.stage-crop{
+  position:relative;width:186px;height:186px;border-radius:2px;overflow:hidden;
+  background:
+    radial-gradient(120px 88px at 70% 30%,rgba(255,205,134,.82),transparent 70%),
+    linear-gradient(180deg,#32445a 0%,#5c7185 34%,#c28a63 55%,#262e3a 56%,#171d27 100%);
+  box-shadow:0 0 0 1.5px rgba(255,255,255,.7);
+}
+.stage-crop::before,.stage-crop::after{
+  content:"";position:absolute;background:rgba(255,255,255,.22);
+}
+.stage-crop::before{left:33.33%;right:33.33%;top:0;bottom:0;border-left:1px solid rgba(255,255,255,.2);border-right:1px solid rgba(255,255,255,.2);background:none}
+.stage-crop::after{top:33.33%;bottom:33.33%;left:0;right:0;border-top:1px solid rgba(255,255,255,.2);border-bottom:1px solid rgba(255,255,255,.2);background:none}
+.crop-person{
+  position:absolute;left:50%;bottom:18%;width:46px;height:92px;transform:translateX(-50%);
+  background:linear-gradient(180deg,#141923 0 26%,#e6a87c 26% 44%,#d9ff57 44% 100%);
+  border-radius:22px 22px 5px 5px;filter:drop-shadow(0 8px 14px rgba(0,0,0,.38));
+}
+.crop-sun{position:absolute;right:26px;top:24px;width:26px;height:26px;border-radius:50%;background:#ffe6ad;opacity:.85;filter:blur(.2px)}
+.stage-crop .corner{position:absolute;width:20px;height:20px;border:3px solid var(--accent);z-index:3}
+.corner.tl{top:0;left:0;border-right:0;border-bottom:0;border-radius:3px 0 0 0}
+.corner.tr{top:0;right:0;border-left:0;border-bottom:0;border-radius:0 3px 0 0}
+.corner.bl{bottom:0;left:0;border-right:0;border-top:0;border-radius:0 0 0 3px}
+.corner.br{bottom:0;right:0;border-left:0;border-top:0;border-radius:0 0 3px 0}
+.hint{
+  position:absolute;top:7px;left:50%;transform:translateX(-50%);white-space:nowrap;
+  font-size:7.5px;letter-spacing:.02em;color:rgba(255,255,255,.86);
+  background:rgba(7,8,11,.7);border:1px solid rgba(255,255,255,.1);padding:3px 8px;border-radius:8px;z-index:4;
+}
+.controls{display:flex;gap:5px;margin-top:8px}
+.ctrl{flex:1;height:27px;border-radius:8px;border:1px solid #29303b;background:#181c24;display:grid;place-items:center;font-size:8px;font-weight:600;color:#e7eaf0}
+.ctrl.small{flex:0 0 40px;color:var(--accent);background:#1a2029;border-color:#323c4b}
+.queue-head{display:flex;align-items:center;justify-content:space-between;margin:11px 2px 6px}
+.queue-title{font:700 8px var(--mono);letter-spacing:.13em;color:#70798a}
+.queue-title b{color:var(--accent);margin-left:4px}
+.queue-add{font-size:8px;font-weight:700;color:var(--accent)}
+.queue{display:flex;gap:6px;overflow:hidden}
+.clip{
+  flex:0 0 82px;border-radius:10px;padding:4px;border:1px solid #29303b;background:#12151b;
+}
+.clip.on{border-color:var(--accent);background:#1a2216;box-shadow:0 0 0 1px rgba(217,255,87,.25)}
+.clip-thumb{height:43px;border-radius:7px;position:relative;overflow:hidden;background:linear-gradient(160deg,#4f6580,#bd8f6f 55%,#1a202b 56%)}
+.clip:nth-child(2) .clip-thumb{background:linear-gradient(160deg,#264354,#7c9aaa 48%,#d6b37f 49%,#1b222d 80%)}
+.clip:nth-child(3) .clip-thumb{background:linear-gradient(160deg,#382b4e,#8c587c 45%,#f0b76e 46%,#171b25 86%)}
+.clip-thumb span{position:absolute;left:4px;top:4px;font:700 6.5px var(--mono);color:#fff;background:rgba(5,6,8,.65);padding:1px 4px;border-radius:4px}
+.clip p{margin:5px 2px 1px;font-size:7.5px;font-weight:600;color:#e4e8ee;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.clip small{display:block;margin:0 2px;font:7px var(--mono);color:#7d8798}
+.render-btn{
+  margin-top:11px;height:41px;border-radius:12px;display:flex;align-items:center;justify-content:center;gap:6px;
+  background:linear-gradient(120deg,#e7ff7c,#c4f03c);color:var(--ink);font-weight:800;font-size:11px;
+  box-shadow:0 8px 22px rgba(196,240,60,.16);
+}
+.render-btn span{font:700 8px var(--mono);opacity:.65}
+.phone-note{text-align:center;font:10px var(--mono);color:#5e6776;letter-spacing:.06em;margin-top:16px}
+
+/* sections */
+section{position:relative;padding:64px 0}
+.kicker{font:700 11px var(--mono);letter-spacing:.16em;text-transform:uppercase;color:var(--accent);margin:0 0 14px}
+h2{margin:0;font-size:clamp(30px,4.4vw,52px);line-height:1.02;letter-spacing:-.045em;font-weight:900;text-wrap:balance}
+.section-lead{color:var(--muted);font-size:16px;line-height:1.6;max-width:60ch;margin:16px 0 0}
+.cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:34px}
+.card{
+  position:relative;border:1px solid var(--line);border-radius:var(--radius);padding:26px 24px 25px;
+  background:linear-gradient(160deg,rgba(27,31,39,.92),rgba(15,18,23,.92));overflow:hidden;
+  transition:border-color .2s,transform .2s;
+}
+.card:hover{border-color:var(--line-2);transform:translateY(-3px)}
+.card::before{content:"";position:absolute;inset:0;background:radial-gradient(300px 120px at 100% 0,rgba(217,255,87,.08),transparent 70%);pointer-events:none}
+.card-top{display:flex;align-items:center;justify-content:space-between;margin-bottom:28px}
+.card-num{font:700 11px var(--mono);color:var(--dim);letter-spacing:.08em}
+.card-icon{width:44px;height:44px;border-radius:13px;border:1px solid #343c4a;background:#1c222c;display:grid;place-items:center;color:var(--accent)}
+.card-icon svg{width:22px;height:22px}
+.card h3{margin:0 0 10px;font-size:21px;letter-spacing:-.025em;line-height:1.15;font-weight:800}
+.card p{margin:0;color:var(--muted);font-size:14.5px;line-height:1.62}
+.card p b{color:#dfe3ea;font-weight:600}
+
+.steps{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0;margin-top:36px;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.step{padding:24px 22px 26px;border-left:1px solid var(--line)}
+.step:first-child{border-left:0;padding-left:0}
+.step-n{font:700 11px var(--mono);color:var(--accent);letter-spacing:.1em}
+.step h3{font-size:17px;letter-spacing:-.02em;margin:13px 0 8px;font-weight:800}
+.step p{margin:0;color:var(--muted);font-size:13.5px;line-height:1.58}
+
+/* download */
+.download-card{
+  position:relative;border-radius:30px;overflow:hidden;color:var(--ink);
+  background:linear-gradient(125deg,#e7ff7c 0%,#c9f34a 48%,#b3e238 100%);
+  padding:clamp(28px,5vw,56px);
+  box-shadow:0 36px 90px rgba(160,200,40,.14);
+}
+.download-card::before{
+  content:"";position:absolute;right:-80px;top:-140px;width:420px;height:420px;border-radius:50%;
+  border:60px solid rgba(16,20,8,.06);pointer-events:none;
+}
+.download-card::after{
+  content:"";position:absolute;right:70px;bottom:-150px;width:300px;height:300px;border-radius:50%;
+  border:44px solid rgba(16,20,8,.055);pointer-events:none;
+}
+.download-grid{position:relative;z-index:1;display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,.8fr);gap:34px;align-items:end}
+.download-kicker{font:700 11px var(--mono);letter-spacing:.16em;text-transform:uppercase;margin:0 0 14px;color:rgba(16,20,8,.65)}
+.download-card h2{color:var(--ink);max-width:13ch}
+.download-card p{color:rgba(16,20,8,.78);font-size:15.5px;line-height:1.6;margin:18px 0 0;max-width:52ch}
+.download-actions{display:flex;flex-direction:column;align-items:stretch;gap:12px}
+.btn-dark{
+  background:var(--ink);color:#f5f8ec;box-shadow:0 14px 30px rgba(16,20,8,.22);
+}
+.btn-dark:hover{transform:translateY(-2px);box-shadow:0 18px 36px rgba(16,20,8,.3)}
+.btn-dark small{color:var(--accent);opacity:.95}
+.file-meta{
+  display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;
+  font:600 11px var(--mono);color:rgba(16,20,8,.68);padding:0 4px;
+}
+.install-note{
+  position:relative;z-index:1;margin-top:34px;padding-top:22px;border-top:1px solid rgba(16,20,8,.16);
+  display:flex;flex-wrap:wrap;gap:12px 28px;align-items:flex-start;
+}
+.install-note p{margin:0;font-size:13px;line-height:1.55;color:rgba(16,20,8,.75);max-width:64ch}
+.install-note b{color:var(--ink)}
+.install-note .mono{font-family:var(--mono);font-size:11px;font-weight:600;letter-spacing:.01em;background:rgba(16,20,8,.08);padding:5px 8px;border-radius:8px;word-break:break-all}
+
+/* footer */
+footer{padding:34px 0 40px;color:var(--dim);font-size:13px}
+.foot{display:flex;justify-content:space-between;gap:18px;flex-wrap:wrap;align-items:center;border-top:1px solid var(--line);padding-top:24px}
+.foot a{color:var(--muted);text-decoration:none;font-weight:600}
+.foot a:hover{color:var(--accent)}
+.foot small{font-size:12px;line-height:1.5}
+
+@media (max-width:980px){
+  .hero{padding-top:34px}
+  .hero-grid{grid-template-columns:1fr;gap:36px}
+  .phone-wrap{order:2;padding-bottom:0}
+  .hero-copy{order:1}
+  .lead{max-width:65ch}
+  .cards{grid-template-columns:1fr;}
+  .steps{grid-template-columns:1fr 1fr}
+  .step:nth-child(3){border-left:0;padding-left:0}
+  .step:nth-child(n+3){border-top:1px solid var(--line)}
+  .download-grid{grid-template-columns:1fr;align-items:start}
+  .download-card h2{max-width:17ch}
+  .download-actions{max-width:420px}
+}
+@media (max-width:620px){
+  .wrap{width:min(100% - 28px,1180px)}
+  header{padding:16px 0}
+  .nav-link{padding:8px 10px;font-size:12px}
+  .nav-link.hide-mobile{display:none}
+  .hero{padding:22px 0 10px}
+  h1{font-size:clamp(36px,11.6vw,56px)}
+  .lead{font-size:15.5px}
+  .cta-row{gap:10px}
+  .btn{width:100%;min-height:56px}
+  .btn-secondary{min-height:50px}
+  .facts{gap:20px}
+  .fact b{font-size:22px}
+  section{padding:48px 0}
+  .cards{margin-top:26px}
+  .steps{grid-template-columns:1fr}
+  .step{border-left:0!important;padding:20px 0!important}
+  .step + .step{border-top:1px solid var(--line)}
+  .phone{width:min(310px,88vw)}
+  .screen{padding-left:10px;padding-right:10px}
+  .stage{height:206px}
+  .stage-crop{width:172px;height:172px}
+  .download-card{border-radius:24px}
+  .install-note{padding-top:18px}
+  .foot{align-items:flex-start;flex-direction:column}
+}
+@media (prefers-reduced-motion:reduce){
+  html{scroll-behavior:auto}
+  .phone{animation:none}
+  .btn,.card{transition:none}
+}
+</style>
+</head>
+<body>
+<div class="bg-grid" aria-hidden="true"></div>
+<div class="glow glow-a" aria-hidden="true"></div>
+<div class="glow glow-b" aria-hidden="true"></div>
+
+<header>
+  <div class="wrap nav">
+    <a class="brand" href="/" aria-label="Кадр — на главную">
+      <span class="brand-mark" aria-hidden="true">К</span>
+      <span>
+        <span class="brand-name" style="display:block">КАДР</span>
+        <span class="brand-sub" style="display:block">пакетная обрезка видео</span>
+      </span>
+    </a>
+    <nav class="nav-links" aria-label="Навигация">
+      <a class="nav-link hide-mobile" href="#features">Возможности</a>
+      <a class="nav-link hide-mobile" href="#how">Как это работает</a>
+      <a class="nav-link ghost-accent" href="https://github.com/prostosok35-cmd/kadr-crop" target="_blank" rel="noopener">GitHub ↗</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <section class="hero" aria-labelledby="hero-title">
+    <div class="wrap hero-grid">
+      <div class="hero-copy">
+        <div class="eyebrow"><span class="dot" aria-hidden="true"></span> Android 10+ · офлайн · без водяных знаков</div>
+        <h1 id="hero-title">Один шаблон.<br>Много видео.<br><em>Ноль лишних</em> настроек.</h1>
+        <p class="lead">«Кадр» обрезает сразу несколько роликов под один формат. <strong>Добавьте видео, поправьте кадр пальцем и запустите рендер</strong> — приложение обработает всё по очереди и сохранит результаты в галерею.</p>
+        <div class="cta-row">
+          <a class="btn btn-primary" href="/kadr-crop-v1.3.0.apk" download="kadr-crop-v1.3.0.apk">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
+            Скачать APK v1.3.0
+            <small>12 МБ</small>
+          </a>
+          <a class="btn btn-secondary" href="https://github.com/prostosok35-cmd/kadr-crop" target="_blank" rel="noopener">Исходный код ↗</a>
+        </div>
+        <div class="hash"><span>SHA-256</span><code>e3e91ffe0e931f0cbd507836e9c0c3ebbb4d5e01170d98915d13bf77bf56ba48</code></div>
+        <div class="facts" aria-label="Коротко о приложении">
+          <div class="fact"><b>7</b><span>форматов</span></div>
+          <div class="fact"><b>до 5×</b><span>масштаб кадра</span></div>
+          <div class="fact"><b>любой</b><span>размер кадра</span></div>
+          <div class="fact"><b>0</b><span>загрузок в сеть</span></div>
+          <div class="fact"><b>1</b><span>жест на кадр</span></div>
+        </div>
+      </div>
+
+      <div class="phone-wrap" aria-label="Макет экрана приложения «Кадр»">
+        <div>
+          <div class="phone">
+            <div class="screen">
+              <div class="statusbar"><b>9:41</b><span>▮▮▮ 5G ▰</span></div>
+              <div class="app-head">
+                <div class="app-logo" aria-hidden="true">К</div>
+                <div><div class="app-title">КАДР</div><div class="app-sub">пакетная обрезка</div></div>
+                <span class="app-version">v1.3.0</span>
+              </div>
+              <div class="tpl-row">
+                <span class="tpl-label">ШАБЛОН</span>
+                <div class="quality" aria-hidden="true"><span>Весь ролик</span><span class="on">Кусок</span><span>480×480</span></div>
+              </div>
+              <div class="chips" aria-hidden="true">
+                <span class="chip on"><i class="r1"></i>1:1</span>
+                <span class="chip"><i class="r45"></i>4:5</span>
+                <span class="chip"><i></i>3:4</span>
+                <span class="chip"><i class="r916"></i>9:16</span>
+                <span class="chip"><i class="r169"></i>16:9</span>
+              </div>
+              <div class="stage">
+                <span class="hint">Тяните кадр · щипок — масштаб</span>
+                <div class="stage-crop">
+                  <span class="crop-sun"></span>
+                  <span class="crop-person"></span>
+                  <span class="corner tl"></span><span class="corner tr"></span><span class="corner bl"></span><span class="corner br"></span>
+                </div>
+              </div>
+              <div class="controls" aria-hidden="true">
+                <span class="ctrl">▶ Смотреть</span><span class="ctrl">↺ Сброс</span><span class="ctrl">Ко всем</span><span class="ctrl small">1.6×</span>
+              </div>
+              <div class="queue-head">
+                <span class="queue-title">ОЧЕРЕДЬ <b>3</b></span>
+                <span class="queue-add">＋ Добавить</span>
+              </div>
+              <div class="queue" aria-hidden="true">
+                <div class="clip on">
+                  <div class="clip-thumb"><span>01</span></div>
+                  <p>Прогулка</p><small>0:14</small>
+                </div>
+                <div class="clip">
+                  <div class="clip-thumb"><span>02</span></div>
+                  <p>Закат</p><small>0:22</small>
+                </div>
+                <div class="clip">
+                  <div class="clip-thumb"><span>03</span></div>
+                  <p>Вечер</p><small>0:09</small>
+                </div>
+              </div>
+              <div class="render-btn" aria-hidden="true">Рендерить 3 видео <span>→</span></div>
+            </div>
+          </div>
+          <div class="phone-note">МАКЕТ ИНТЕРФЕЙСА · РЕАЛЬНОЕ ПРИЛОЖЕНИЕ В APK</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="features" aria-labelledby="features-title">
+    <div class="wrap">
+      <p class="kicker">Для серий видео</p>
+      <h2 id="features-title">Настроили один раз —<br>дальше только кадр.</h2>
+      <p class="section-lead">Когда роликов много, повторять одни и те же настройки для каждого — трата времени. «Кадр» убирает этот шаг.</p>
+      <div class="cards">
+        <article class="card">
+          <div class="card-top">
+            <span class="card-num">01</span>
+            <span class="card-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="5"/><path d="M8 8h8v8H8z"/></svg>
+            </span>
+          </div>
+          <h3>Шаблон один на всю очередь</h3>
+          <p>Введите <b>свой размер</b> — например 480×480 или 1080×1350 — или выберите пресет <b>1:1, 4:5, 3:4, 9:16, 16:9, 4:3, 3:2</b>. Шаблон запомнится и применится ко всем добавленным видео.</p>
+        </article>
+        <article class="card">
+          <div class="card-top">
+            <span class="card-num">02</span>
+            <span class="card-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 9V5h4M15 5h4v4M19 15v4h-4M9 19H5v-4"/><path d="M9 12h6"/><path d="m13 9 3 3-3 3"/></svg>
+            </span>
+          </div>
+          <h3>Кадр — под каждый ролик</h3>
+          <p>Потяните видео пальцем и приблизьте щипком до <b>5×</b>. В кадре останется именно то, что нужно, а чёрные поля не появятся. Кнопка <b>«Ко всем»</b> переносит удачное кадрирование на всю очередь.</p>
+        </article>
+        <article class="card">
+          <div class="card-top">
+            <span class="card-num">03</span>
+            <span class="card-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h11l-3-3M20 17H9l3 3"/><rect x="3" y="10" width="18" height="4" rx="2"/></svg>
+            </span>
+          </div>
+          <h3>Рендер идёт сам, по очереди</h3>
+          <p>Добавьте сразу несколько видео и нажмите одну кнопку. Приложение покажет текущий файл и процент готовности, а результаты сохранит в галерею в папку <b>Movies/Kadr</b>.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section id="how" aria-labelledby="how-title" style="padding-top:18px">
+    <div class="wrap">
+      <p class="kicker">Четыре шага</p>
+      <h2 id="how-title">От выбора видео до готового файла.</h2>
+      <div class="steps">
+        <div class="step">
+          <div class="step-n">01 / 04</div>
+          <h3>Выберите формат</h3>
+          <p>Например, 1:1 для квадрата или 9:16 для вертикали. Размер — любой: от 144 до 3840 по стороне, хоть 480×480, хоть 1080×1080.</p>
+        </div>
+        <div class="step">
+          <div class="step-n">02 / 04</div>
+          <h3>Добавьте видео</h3>
+          <p>Системный пикер позволяет отметить сразу несколько роликов. Очередь покажет превью и длительность каждого.</p>
+        </div>
+        <div class="step">
+          <div class="step-n">03 / 04</div>
+          <h3>Поставьте кадр</h3>
+          <p>Перетаскивайте и масштабируйте видео в рамке. Переключитесь на следующий ролик и повторите.</p>
+        </div>
+        <div class="step">
+          <div class="step-n">04 / 04</div>
+          <h3>Запустите рендер</h3>
+          <p>Дальше приложение работает само. Готовые MP4 со звуком появятся в галерее, в папке Movies/Kadr.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="download" aria-labelledby="download-title" style="padding-top:20px">
+    <div class="wrap">
+      <div class="download-card">
+        <div class="download-grid">
+          <div>
+            <p class="download-kicker">Забрать приложение</p>
+            <h2 id="download-title">Кадр v1.3.0 для Android</h2>
+            <p>Один APK, без рекламы и без доступа в интернет. Видео обрабатываются только на телефоне. Подойдёт Android 10 и новее.</p>
+          </div>
+          <div class="download-actions">
+            <a class="btn btn-dark" href="/kadr-crop-v1.3.0.apk" download="kadr-crop-v1.3.0.apk">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
+              Скачать kadr-crop-v1.3.0.apk
+            </a>
+            <div class="file-meta"><span>Android 10+ · API 29</span><span>~12 МБ · MP4</span></div>
+            <a class="btn btn-secondary" style="min-height:48px;font-size:14px;border-color:rgba(16,20,8,.25);color:var(--ink);background:rgba(16,20,8,.06)" href="https://github.com/prostosok35-cmd/kadr-crop/releases/tag/v1.3.0" target="_blank" rel="noopener">Страница релиза на GitHub ↗</a>
+          </div>
+        </div>
+        <div class="install-note">
+          <p><b>Установка.</b> Откройте скачанный файл на телефоне. Если Android попросит, разрешите установку из этого источника для браузера или файлового менеджера. После установки откройте приложение «Кадр».</p>
+          <p><b>Подпись.</b> APK подписан локальным Android debug-ключом: приватный ключ подписи не хранится в открытом репозитории. Для следующих версий его можно задать в переменных сборки.</p>
+          <p style="flex-basis:100%"><b>SHA-256 файла:</b> <span class="mono">e3e91ffe0e931f0cbd507836e9c0c3ebbb4d5e01170d98915d13bf77bf56ba48</span></p>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap foot">
+    <div>
+      <a href="https://github.com/prostosok35-cmd/kadr-crop" target="_blank" rel="noopener">github.com/prostosok35-cmd/kadr-crop ↗</a>
+      <small style="display:block;margin-top:6px">Исходный код открыт, лицензия MIT. Видео не покидают устройство.</small>
+    </div>
+    <small>Кадр · пакетная обрезка видео · v1.3.0</small>
+  </div>
+</footer>
+</body>
+</html>

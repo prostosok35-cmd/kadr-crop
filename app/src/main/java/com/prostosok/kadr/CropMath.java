@@ -32,7 +32,12 @@ public final class CropMath {
             new Ratio("3:2", 3f / 2f)
     };
 
-    public static final int[] QUALITIES = new int[] {720, 1080, 1440};
+    /** Custom side cap: enough for 4K-class exports, low enough for hardware encoders. */
+    public static final int MAX_SIDE = 3840;
+    public static final int MIN_SIDE = 144;
+
+    /** Full-length export: keep every millisecond of the source. */
+    public static final long USE_FULL_DURATION = -1L;
 
     public static final class CropRect {
         public final float left;
@@ -70,36 +75,94 @@ public final class CropMath {
         return RATIOS[0];
     }
 
-    public static boolean isSupportedQuality(int shortSide) {
-        for (int q : QUALITIES) {
-            if (q == shortSide) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    public static String qualityLabel(int shortSide) {
-        return shortSide + "p";
-    }
-
     /**
-     * Output frame size in pixels. The short side equals {@code shortSide}; both sides are even
-     * because H.264 encoders work best with even dimensions.
+     * Output frame size in pixels from an explicit template. Both sides are even because H.264
+     * encoders work best with even dimensions. Both sides are honored exactly, so a 480x480
+     * template gives a 480x480 file even from a 9:16 source.
      */
-    public static int[] outputSize(float ratio, int shortSide) {
-        int width;
-        int height;
-        if (ratio >= 1f) {
-            height = shortSide;
-            width = Math.round(shortSide * ratio);
-        } else {
-            width = shortSide;
-            height = Math.round(shortSide / ratio);
-        }
+    public static int[] outputSizeExact(int templateWidth, int templateHeight) {
+        int width = clampSide(templateWidth);
+        int height = clampSide(templateHeight);
         width -= width % 2;
         height -= height % 2;
         return new int[] {Math.max(2, width), Math.max(2, height)};
+    }
+
+    public static int clampSide(int side) {
+        return Math.max(MIN_SIDE, Math.min(MAX_SIDE, side));
+    }
+
+    /** Parses “480x480”, “480×480” or “480 480”; {@code null} when the text is not a size. */
+    public static int[] parseCustomSize(String text) {
+        if (text == null) {
+            return null;
+        }
+        String cleaned = text.trim().toLowerCase(java.util.Locale.US).replace('×', 'x');
+        cleaned = cleaned.replaceAll("[hх]", "x");
+        String[] parts = cleaned.split("\\s*x\\s*|\\s+");
+        if (parts.length != 2) {
+            return null;
+        }
+        try {
+            int width = Integer.parseInt(parts[0].trim());
+            int height = Integer.parseInt(parts[1].trim());
+            if (width < MIN_SIDE || width > MAX_SIDE || height < MIN_SIDE || height > MAX_SIDE) {
+                return null;
+            }
+            return new int[] {width, height};
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /** Parses “m:ss” or “h:mm:ss” or plain seconds; {@code -1} when the text is not a time. */
+    public static long parseTimeMs(String text) {
+        if (text == null) {
+            return -1L;
+        }
+        String value = text.trim();
+        if (value.isEmpty()) {
+            return -1L;
+        }
+        try {
+            int colon = value.indexOf(':');
+            if (colon < 0) {
+                double seconds = Double.parseDouble(value);
+                return seconds >= 0 ? Math.round(seconds * 1000L) : -1L;
+            }
+            int secondColon = value.indexOf(':', colon + 1);
+            if (secondColon >= 0) {
+                long hours = Long.parseLong(value.substring(0, colon).trim());
+                long minutes = Long.parseLong(value.substring(colon + 1, secondColon).trim());
+                double seconds = Double.parseDouble(value.substring(secondColon + 1).trim());
+                long total = (hours * 3600L + minutes * 60L) * 1000L + Math.round(seconds * 1000L);
+                return total >= 0 ? total : -1L;
+            }
+            long minutes = Long.parseLong(value.substring(0, colon).trim());
+            double seconds = Double.parseDouble(value.substring(colon + 1).trim());
+            long total = minutes * 60_000L + Math.round(seconds * 1000L);
+            return total >= 0 ? total : -1L;
+        } catch (NumberFormatException e) {
+            return -1L;
+        }
+    }
+
+    /**
+     * Effective trim window in milliseconds: start and end inside the source duration.
+     * {@code endMs <= 0} or an end past the video means “to the end”. An end that is not after
+     * the start collapses to an empty window, which the caller treats as “nothing to render”.
+     */
+    public static long[] trimWindow(long startMs, long endMs, long durationMs) {
+        long duration = Math.max(0L, durationMs);
+        long start = Math.max(0L, startMs);
+        long end = (endMs <= 0 || endMs > duration) ? duration : endMs;
+        if (start >= duration) {
+            start = Math.max(0L, duration - 1L);
+        }
+        if (endMs > 0 && endMs <= start) {
+            return new long[] {start, start};
+        }
+        return new long[] {start, Math.max(end, Math.min(duration, start + 1L))};
     }
 
     public static float clamp(float value, float min, float max) {

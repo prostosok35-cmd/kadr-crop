@@ -228,7 +228,7 @@ public class VideoTrimSlider extends View {
         float gap = 5f * density;
         if (sx + timePaint.measureText(startLabel) + gap > ex - timePaint.measureText(endLabel)) {
             // The window is too narrow for two labels; draw one combined label centered in it.
-            String combined = startLabel + "\u2013" + endLabel;
+            String combined = startLabel + "–" + endLabel;
             float combinedWidth = timePaint.measureText(combined);
             float railL = railLeft();
             float railR = w - railL;
