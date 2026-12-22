@@ -1,0 +1,19 @@
+name: Идея
+description: Предложить улучшение или новую возможность
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: task
+    attributes:
+      label: Какую задачу нужно решить
+      description: Опишите ситуацию, а не только готовое решение.
+      placeholder: Нужно быстро обрезать много роликов под вертикальный формат...
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Предложение
+      placeholder: Было бы удобно, если...
+    validations:
+      required: false

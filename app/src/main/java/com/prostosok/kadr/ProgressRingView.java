@@ -56,11 +56,11 @@ public class ProgressRingView extends View {
 
     public void setProgress(float progress) {
         float nextTarget = CropMath.clamp(progress, 0f, 1f);
-        if (animator != null) {
-            animator.cancel();
-        }
         if (Math.abs(nextTarget - targetProgress) < 0.0005f) {
             return;
+        }
+        if (animator != null) {
+            animator.cancel();
         }
         targetProgress = nextTarget;
         animator = ValueAnimator.ofFloat(shownProgress, targetProgress);

@@ -10,31 +10,94 @@ public class CropMathTest {
     private static final float EPS = 1e-4f;
 
     @Test
-    public void outputSizesHaveRequestedShortSideAndEvenDimensions() {
-        int[] square = CropMath.outputSize(1f, 1080);
+    public void outputSizeExactHonorsBothSidesAndKeepsThemEven() {
+        int[] square = CropMath.outputSizeExact(1080, 1080);
         assertEquals(1080, square[0]);
         assertEquals(1080, square[1]);
 
-        int[] vertical = CropMath.outputSize(9f / 16f, 1080);
-        assertEquals(1080, vertical[0]);
-        assertEquals(1920, vertical[1]);
+        int[] small = CropMath.outputSizeExact(480, 480);
+        assertEquals(480, small[0]);
+        assertEquals(480, small[1]);
 
-        int[] landscape = CropMath.outputSize(16f / 9f, 1080);
-        assertEquals(1920, landscape[0]);
-        assertEquals(1080, landscape[1]);
+        int[] tall = CropMath.outputSizeExact(480, 854);
+        assertEquals(480, tall[0]);
+        assertEquals(854, tall[1]);
 
-        int[] fourFive = CropMath.outputSize(4f / 5f, 1080);
-        assertEquals(1080, fourFive[0]);
-        assertEquals(1350, fourFive[1]);
+        // Odd sizes are rounded down to even, encoder-friendly values.
+        int[] odd = CropMath.outputSizeExact(481, 1081);
+        assertEquals(480, odd[0]);
+        assertEquals(1080, odd[1]);
 
-        for (CropMath.Ratio ratio : CropMath.RATIOS) {
-            for (int quality : CropMath.QUALITIES) {
-                int[] size = CropMath.outputSize(ratio.value, quality);
+        for (int w = 144; w <= 3840; w += 126) {
+            for (int h = 144; h <= 3840; h += 254) {
+                int[] size = CropMath.outputSizeExact(w, h);
                 assertEquals(0, size[0] % 2);
                 assertEquals(0, size[1] % 2);
-                assertEquals(quality, Math.min(size[0], size[1]));
+                assertTrue(size[0] >= 2 && size[0] <= 3840);
+                assertTrue(size[1] >= 2 && size[1] <= 3840);
             }
         }
+    }
+
+    @Test
+    public void customSizeParsingAcceptsCommonForms() {
+        int[] parsed = CropMath.parseCustomSize("480x480");
+        assertEquals(480, parsed[0]);
+        assertEquals(480, parsed[1]);
+
+        int[] cross = CropMath.parseCustomSize("1080×1920");
+        assertEquals(1080, cross[0]);
+        assertEquals(1920, cross[1]);
+
+        int[] spaced = CropMath.parseCustomSize("720 1280");
+        assertEquals(720, spaced[0]);
+        assertEquals(1280, spaced[1]);
+
+        assertEquals(null, CropMath.parseCustomSize("480"));
+        assertEquals(null, CropMath.parseCustomSize("axb"));
+        assertEquals(null, CropMath.parseCustomSize("100x480"));
+        assertEquals(null, CropMath.parseCustomSize("480x9999"));
+        assertEquals(null, CropMath.parseCustomSize(""));
+        assertEquals(null, CropMath.parseCustomSize(null));
+    }
+
+    @Test
+    public void timeParsingSupportsSecondsMinutesAndHours() {
+        assertEquals(0L, CropMath.parseTimeMs("0:00"));
+        assertEquals(90_000L, CropMath.parseTimeMs("1:30"));
+        assertEquals(1_500L, CropMath.parseTimeMs("1.5"));
+        assertEquals(61_000L, CropMath.parseTimeMs("1:01"));
+        assertEquals(3_725_000L, CropMath.parseTimeMs("1:02:05"));
+        assertEquals(-1L, CropMath.parseTimeMs("abc"));
+        assertEquals(-1L, CropMath.parseTimeMs(""));
+        assertEquals(-1L, CropMath.parseTimeMs(null));
+        assertEquals(-1L, CropMath.parseTimeMs("-5"));
+    }
+
+    @Test
+    public void trimWindowClampsToDurationAndKeepsOrder() {
+        long[] full = CropMath.trimWindow(-1L, -1L, 60_000L);
+        assertEquals(0L, full[0]);
+        assertEquals(60_000L, full[1]);
+
+        long[] middle = CropMath.trimWindow(10_000L, 20_000L, 60_000L);
+        assertEquals(10_000L, middle[0]);
+        assertEquals(20_000L, middle[1]);
+
+        // End past the video ends at the video end.
+        long[] clamped = CropMath.trimWindow(50_000L, 120_000L, 60_000L);
+        assertEquals(50_000L, clamped[0]);
+        assertEquals(60_000L, clamped[1]);
+
+        // Inverted range collapses to an empty window.
+        long[] empty = CropMath.trimWindow(20_000L, 10_000L, 60_000L);
+        assertEquals(20_000L, empty[0]);
+        assertEquals(20_000L, empty[1]);
+
+        // Start beyond the video sticks to the last millisecond.
+        long[] late = CropMath.trimWindow(61_000L, -1L, 60_000L);
+        assertEquals(59_999L, late[0]);
+        assertEquals(60_000L, late[1]);
     }
 
     @Test
@@ -79,6 +142,15 @@ public class CropMathTest {
         assertEquals(base.heightNdc() / 2f, zoomed.heightNdc(), EPS);
         assertEquals((base.left + base.right) / 2f, (zoomed.left + zoomed.right) / 2f, EPS);
         assertEquals((base.top + base.bottom) / 2f, (zoomed.top + zoomed.bottom) / 2f, EPS);
+    }
+
+    @Test
+    public void cropRectUsesTemplateRatioForArbitrarySizes() {
+        // A 480x854 template against a 1080x1920 source: crop matches the template proportion.
+        CropMath.CropRect crop = CropMath.cropRect(1080, 1920, 480f / 854f, 1f, 0f, 0f);
+        float pixelWidth = crop.widthNdc() / 2f * 1080;
+        float pixelHeight = crop.heightNdc() / 2f * 1920;
+        assertEquals(480f / 854f, pixelWidth / pixelHeight, 0.002f);
     }
 
     @Test

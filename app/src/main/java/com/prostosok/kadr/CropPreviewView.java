@@ -1,6 +1,7 @@
 package com.prostosok.kadr;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -8,18 +9,23 @@ import android.graphics.RectF;
 import android.util.AttributeSet;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
+import android.view.View;
 import android.view.ViewGroup;
-import android.widget.FrameLayout;
+import android.widget.ImageView;
 import androidx.annotation.Nullable;
+import java.util.Collections;
+import java.util.List;
 import androidx.media3.common.Player;
 import androidx.media3.ui.PlayerView;
 
 /**
  * Interactive crop stage.
  *
- * <p>A PlayerView with {@code resize_mode="zoom"} is placed inside a clipped container sized to
- * the template aspect ratio. Scaling and translating that view reproduces exactly the crop
- * rectangle that the renderer applies to the full-resolution source.
+ * <p>The whole video stays visible, scaled to fit the stage. A crop frame with the template
+ * aspect ratio sits on top of it; everything outside the frame is dimmed, so the user can see
+ * which part of the picture will be kept and which part will be cut. Dragging moves the frame
+ * over the video, pinching changes its size. The frame uses the same math as the renderer
+ * ({@link CropMath#cropRect}), so the export shows exactly what the frame shows.
  */
 public class CropPreviewView extends ViewGroup {
 
@@ -27,15 +33,42 @@ public class CropPreviewView extends ViewGroup {
         void onCropChanged(float zoom, float panX, float panY);
 
         void onInteractionStart();
+
+        /** Called when the user taps the stage without dragging; toggles playback. */
+        void onPreviewTapped();
+
+        /** Called when the user taps a suspected watermark box on the preview. */
+        void onWatermarkTapped(int index);
     }
 
-    private final FrameLayout clipContainer;
+    private static final float INSET_SIDE_DP = 12f;
+    /** Room at the top for the hint pill, so it never covers the frame corners. */
+    private static final float INSET_TOP_DP = 28f;
+    private static final float INSET_BOTTOM_DP = 12f;
+
     private final PlayerView playerView;
-    private final RectF frameRect = new RectF();
+    private final ImageView photoView;
+    private final RectF videoRect = new RectF();
+    private final RectF cropViewRect = new RectF();
+    private final Paint dimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint gridPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint shadowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint bracketPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint markFillWarnPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint markFillOkPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint markStrokeWarnPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint markStrokeOkPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint markTagWarnPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint markTagOkPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint markTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    private List<WatermarkMark> watermarks = Collections.emptyList();
+    private int selectedWatermark = -1;
+    private long playbackMs;
+    private float touchDownX;
+    private float touchDownY;
+    private boolean touchMoved;
 
     private float ratio = 1f;
     private float zoom = 1f;
@@ -45,6 +78,7 @@ public class CropPreviewView extends ViewGroup {
     private int sourceHeight;
     private boolean hasClip;
     private boolean gestureTouch;
+    private boolean playerFailed;
 
     private float lastX;
     private float lastY;
@@ -53,6 +87,8 @@ public class CropPreviewView extends ViewGroup {
     private float pinchStartZoom;
     @Nullable
     private Listener listener;
+    @Nullable
+    private Player player;
 
     public CropPreviewView(Context context) {
         this(context, null);
@@ -63,23 +99,26 @@ public class CropPreviewView extends ViewGroup {
         setWillNotDraw(false);
         float density = getResources().getDisplayMetrics().density;
 
-        clipContainer = new FrameLayout(context);
-        clipContainer.setClipChildren(true);
-        clipContainer.setBackgroundColor(Color.BLACK);
-        addView(clipContainer, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
-        LayoutInflater.from(context).inflate(R.layout.view_player, clipContainer, true);
-        playerView = clipContainer.findViewById(R.id.player_view);
+        View player = LayoutInflater.from(context).inflate(R.layout.view_player, this, false);
+        addView(player);
+        playerView = (PlayerView) player;
         playerView.setClickable(false);
         playerView.setFocusable(false);
-        playerView.setPivotX(0f);
-        playerView.setPivotY(0f);
+        playerView.setBackgroundColor(Color.BLACK);
+
+        photoView = new ImageView(context);
+        photoView.setScaleType(ImageView.ScaleType.FIT_XY);
+        photoView.setVisibility(GONE);
+        addView(photoView);
+
+        dimPaint.setColor(Color.argb(150, 11, 12, 15));
 
         gridPaint.setStyle(Paint.Style.STROKE);
         gridPaint.setColor(Color.argb(54, 255, 255, 255));
         gridPaint.setStrokeWidth(1f * density);
 
         borderPaint.setStyle(Paint.Style.STROKE);
-        borderPaint.setColor(Color.argb(175, 255, 255, 255));
+        borderPaint.setColor(Color.argb(200, 255, 255, 255));
         borderPaint.setStrokeWidth(1.2f * density);
 
         shadowPaint.setStyle(Paint.Style.STROKE);
@@ -91,6 +130,41 @@ public class CropPreviewView extends ViewGroup {
         bracketPaint.setColor(context.getColor(R.color.accent));
         bracketPaint.setStrokeCap(Paint.Cap.ROUND);
         bracketPaint.setStrokeJoin(Paint.Join.ROUND);
+
+        int warning = context.getColor(R.color.warning);
+        int accent = context.getColor(R.color.accent);
+        markFillWarnPaint.setStyle(Paint.Style.FILL);
+        markFillWarnPaint.setColor(Color.argb(52, 255, 180, 84));
+        markFillOkPaint.setStyle(Paint.Style.FILL);
+        markFillOkPaint.setColor(Color.argb(26, 217, 255, 87));
+        markStrokeWarnPaint.setStyle(Paint.Style.STROKE);
+        markStrokeWarnPaint.setColor(warning);
+        markStrokeOkPaint.setStyle(Paint.Style.STROKE);
+        markStrokeOkPaint.setColor(accent);
+        markTagWarnPaint.setStyle(Paint.Style.FILL);
+        markTagWarnPaint.setColor(warning);
+        markTagOkPaint.setStyle(Paint.Style.FILL);
+        markTagOkPaint.setColor(accent);
+        markTextPaint.setColor(context.getColor(R.color.accent_ink));
+        markTextPaint.setTextSize(9f * getResources().getDisplayMetrics().scaledDensity);
+        markTextPaint.setFakeBoldText(true);
+    }
+
+    /** Shares the candidate marks of the current clip with the stage. */
+    public void setWatermarks(List<WatermarkMark> marks, int selectedIndex) {
+        this.watermarks = marks == null ? Collections.emptyList() : marks;
+        this.selectedWatermark = selectedIndex;
+        invalidate();
+    }
+
+    /** Tells the stage which moment of the clip is on screen, to show time-limited marks. */
+    public void setPlaybackMs(long ms) {
+        if (playbackMs != ms) {
+            playbackMs = ms;
+            if (!watermarks.isEmpty()) {
+                invalidate();
+            }
+        }
     }
 
     public void setListener(@Nullable Listener listener) {
@@ -98,14 +172,30 @@ public class CropPreviewView extends ViewGroup {
     }
 
     public void setPlayer(@Nullable Player player) {
+        this.player = player;
+        clearError();
         playerView.setPlayer(player);
+    }
+
+    /** Shows a still photo on the stage instead of the video; {@code null} returns to video. */
+    public void setPhoto(@Nullable Bitmap bitmap) {
+        if (bitmap == null) {
+            photoView.setImageDrawable(null);
+            photoView.setVisibility(GONE);
+            playerView.setVisibility(VISIBLE);
+        } else {
+            photoView.setImageBitmap(bitmap);
+            photoView.setVisibility(VISIBLE);
+            playerView.setVisibility(INVISIBLE);
+        }
+        invalidate();
     }
 
     public void setTemplateRatio(float ratio) {
         if (Math.abs(this.ratio - ratio) > 0.0001f) {
             this.ratio = ratio;
             requestLayout();
-            updateTransform();
+            updateCropViewRect();
             invalidate();
         }
     }
@@ -118,16 +208,22 @@ public class CropPreviewView extends ViewGroup {
             zoom = 1f;
             panX = 0f;
             panY = 0f;
+            playerFailed = false;
         } else {
+            boolean sizeChanged = item.width != sourceWidth || item.height != sourceHeight;
             hasClip = true;
             sourceWidth = item.width;
             sourceHeight = item.height;
             zoom = CropMath.clamp(item.zoom, CropMath.MIN_ZOOM, CropMath.MAX_ZOOM);
             panX = CropMath.clamp(item.panX, -1f, 1f);
             panY = CropMath.clamp(item.panY, -1f, 1f);
+            if (sizeChanged) {
+                requestLayout();
+            }
         }
+        playerView.setUseController(false);
         pinching = false;
-        updateTransform();
+        updateCropViewRect();
         invalidate();
     }
 
@@ -135,7 +231,7 @@ public class CropPreviewView extends ViewGroup {
         this.zoom = CropMath.clamp(zoom, CropMath.MIN_ZOOM, CropMath.MAX_ZOOM);
         this.panX = CropMath.clamp(panX, -1f, 1f);
         this.panY = CropMath.clamp(panY, -1f, 1f);
-        updateTransform();
+        updateCropViewRect();
         invalidate();
     }
 
@@ -144,6 +240,25 @@ public class CropPreviewView extends ViewGroup {
         if (!enabled) {
             pinching = false;
         }
+    }
+
+    /** Replaces the video with a plain message when decoding fails. */
+    public void showError() {
+        if (!hasClip || playerFailed) {
+            return;
+        }
+        playerFailed = true;
+        playerView.setPlayer(null);
+        invalidate();
+    }
+
+    private void clearError() {
+        if (!playerFailed) {
+            return;
+        }
+        playerFailed = false;
+        playerView.setPlayer(player);
+        invalidate();
     }
 
     @Override
@@ -156,88 +271,72 @@ public class CropPreviewView extends ViewGroup {
         }
 
         float density = getResources().getDisplayMetrics().density;
-        float inset = Math.min(12f * density, Math.min(width, height) * 0.07f);
-        float availableWidth = Math.max(1f, width - 2f * inset);
-        float availableHeight = Math.max(1f, height - 2f * inset);
-        float frameWidth;
-        float frameHeight;
-        if (availableWidth / availableHeight > ratio) {
-            frameHeight = availableHeight;
-            frameWidth = frameHeight * ratio;
-        } else {
-            frameWidth = availableWidth;
-            frameHeight = frameWidth / ratio;
-        }
-        float left = (width - frameWidth) / 2f;
-        float top = (height - frameHeight) / 2f;
-        frameRect.set(left, top, left + frameWidth, top + frameHeight);
+        float insetSide = INSET_SIDE_DP * density;
+        float insetTop = INSET_TOP_DP * density;
+        float insetBottom = INSET_BOTTOM_DP * density;
+        float availableWidth = Math.max(1f, width - 2f * insetSide);
+        float availableHeight = Math.max(1f, height - insetTop - insetBottom);
 
-        clipContainer.measure(
-                MeasureSpec.makeMeasureSpec(Math.max(1, Math.round(frameWidth)), MeasureSpec.EXACTLY),
-                MeasureSpec.makeMeasureSpec(Math.max(1, Math.round(frameHeight)), MeasureSpec.EXACTLY));
+        float videoWidth;
+        float videoHeight;
+        if (hasClip && sourceWidth > 0 && sourceHeight > 0) {
+            float sourceRatio = (float) sourceWidth / sourceHeight;
+            if (availableWidth / availableHeight > sourceRatio) {
+                videoHeight = availableHeight;
+                videoWidth = videoHeight * sourceRatio;
+            } else {
+                videoWidth = availableWidth;
+                videoHeight = videoWidth / sourceRatio;
+            }
+        } else {
+            videoWidth = availableWidth;
+            videoHeight = availableHeight;
+        }
+        float left = (width - videoWidth) / 2f;
+        float top = insetTop + (availableHeight - videoHeight) / 2f;
+        videoRect.set(left, top, left + videoWidth, top + videoHeight);
+
+        int childW = MeasureSpec.makeMeasureSpec(Math.max(1, Math.round(videoWidth)), MeasureSpec.EXACTLY);
+        int childH = MeasureSpec.makeMeasureSpec(Math.max(1, Math.round(videoHeight)), MeasureSpec.EXACTLY);
+        playerView.measure(childW, childH);
+        photoView.measure(childW, childH);
         setMeasuredDimension(width, height);
+        updateCropViewRect();
     }
 
     @Override
     protected void onLayout(boolean changed, int l, int t, int r, int b) {
-        int clipLeft = Math.round(frameRect.left);
-        int clipTop = Math.round(frameRect.top);
-        int clipRight = Math.round(frameRect.right);
-        int clipBottom = Math.round(frameRect.bottom);
-        clipContainer.layout(clipLeft, clipTop, clipRight, clipBottom);
-        updateTransform();
-    }
-
-    private int clippedWidth() {
-        return clipContainer.getWidth();
-    }
-
-    private int clippedHeight() {
-        return clipContainer.getHeight();
-    }
-
-    /** Maximum view shift in pixels for the current zoom. */
-    private float maxShiftX() {
-        int viewWidth = clippedWidth();
-        if (!hasClip || viewWidth <= 0 || sourceWidth <= 0 || sourceHeight <= 0) {
-            return 0f;
-        }
-        float coverScale = Math.max((float) viewWidth / sourceWidth, (float) clippedHeight() / sourceHeight);
-        float baseCropWidth = Math.min(sourceWidth, sourceHeight * ratio);
-        float cropWidth = baseCropWidth / zoom;
-        return Math.max(0f, zoom * coverScale * (sourceWidth - cropWidth) / 2f);
-    }
-
-    private float maxShiftY() {
-        int viewHeight = clippedHeight();
-        if (!hasClip || viewHeight <= 0 || sourceWidth <= 0 || sourceHeight <= 0) {
-            return 0f;
-        }
-        float coverScale = Math.max((float) clippedWidth() / sourceWidth, (float) viewHeight / sourceHeight);
-        float baseCropWidth = Math.min(sourceWidth, sourceHeight * ratio);
-        float baseCropHeight = baseCropWidth / ratio;
-        float cropHeight = baseCropHeight / zoom;
-        return Math.max(0f, zoom * coverScale * (sourceHeight - cropHeight) / 2f);
-    }
-
-    private void updateTransform() {
-        int width = playerView.getWidth();
-        int height = playerView.getHeight();
-        if (width <= 0 || height <= 0) {
-            return;
-        }
-        playerView.setPivotX(width / 2f);
-        playerView.setPivotY(height / 2f);
-        playerView.setScaleX(zoom);
-        playerView.setScaleY(zoom);
-        playerView.setTranslationX(-panX * maxShiftX());
-        playerView.setTranslationY(-panY * maxShiftY());
+        int left = Math.round(videoRect.left);
+        int top = Math.round(videoRect.top);
+        int right = Math.round(videoRect.right);
+        int bottom = Math.round(videoRect.bottom);
+        playerView.layout(left, top, right, bottom);
+        photoView.layout(left, top, right, bottom);
+        updateCropViewRect();
     }
 
     @Override
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
-        updateTransform();
+        updateCropViewRect();
+    }
+
+    /** Places the crop frame on screen for the current zoom and pan. */
+    private void updateCropViewRect() {
+        if (!hasClip || sourceWidth <= 0 || sourceHeight <= 0
+                || videoRect.width() <= 1f || videoRect.height() <= 1f) {
+            cropViewRect.set(videoRect);
+            return;
+        }
+        CropMath.CropRect crop = CropMath.cropRect(
+                sourceWidth, sourceHeight, ratio, zoom, panX, panY);
+        float vw = videoRect.width();
+        float vh = videoRect.height();
+        float l = videoRect.left + (crop.left + 1f) * 0.5f * vw;
+        float r = videoRect.left + (crop.right + 1f) * 0.5f * vw;
+        float top = videoRect.top + (1f - crop.top) * 0.5f * vh;
+        float bottom = videoRect.top + (1f - crop.bottom) * 0.5f * vh;
+        cropViewRect.set(l, top, r, bottom);
     }
 
     @Override
@@ -254,6 +353,9 @@ public class CropPreviewView extends ViewGroup {
             case MotionEvent.ACTION_DOWN:
                 lastX = ev.getX();
                 lastY = ev.getY();
+                touchDownX = lastX;
+                touchDownY = lastY;
+                touchMoved = false;
                 pinching = false;
                 if (listener != null) {
                     listener.onInteractionStart();
@@ -266,6 +368,7 @@ public class CropPreviewView extends ViewGroup {
             case MotionEvent.ACTION_POINTER_DOWN:
                 if (ev.getPointerCount() >= 2) {
                     pinching = true;
+                    touchMoved = true;
                     pinchStartSpan = Math.max(1f, span(ev));
                     pinchStartZoom = zoom;
                     if (listener != null) {
@@ -285,10 +388,8 @@ public class CropPreviewView extends ViewGroup {
                     float nextZoom = CropMath.clamp(pinchStartZoom * currentSpan / pinchStartSpan,
                             CropMath.MIN_ZOOM, CropMath.MAX_ZOOM);
                     if (Math.abs(nextZoom - zoom) > 0.0005f) {
-                        zoom = nextZoom;
-                        panX = CropMath.clamp(panX, -1f, 1f);
-                        panY = CropMath.clamp(panY, -1f, 1f);
-                        updateTransform();
+                        applyZoomKeepingCenter(nextZoom);
+                        updateCropViewRect();
                         invalidate();
                         notifyCropChanged();
                     }
@@ -296,6 +397,9 @@ public class CropPreviewView extends ViewGroup {
                     pinching = false;
                     float x = ev.getX();
                     float y = ev.getY();
+                    if (Math.hypot(x - touchDownX, y - touchDownY) > 7f * getResources().getDisplayMetrics().density) {
+                        touchMoved = true;
+                    }
                     panByDrag(x - lastX, y - lastY);
                     lastX = x;
                     lastY = y;
@@ -312,8 +416,18 @@ public class CropPreviewView extends ViewGroup {
                 return true;
 
             case MotionEvent.ACTION_UP:
-                if (!pinching && Math.abs(ev.getX() - lastX) < 1f) {
-                    performClick();
+                if (!pinching && !touchMoved) {
+                    int markIndex = hitWatermark(ev.getX(), ev.getY());
+                    if (markIndex >= 0) {
+                        if (listener != null) {
+                            listener.onWatermarkTapped(markIndex);
+                        }
+                    } else {
+                        performClick();
+                        if (listener != null) {
+                            listener.onPreviewTapped();
+                        }
+                    }
                 }
                 pinching = false;
                 if (getParent() != null) {
@@ -344,21 +458,52 @@ public class CropPreviewView extends ViewGroup {
         return (float) Math.hypot(dx, dy);
     }
 
+    /**
+     * Moves the crop frame over the video by the finger offset. The frame keeps its size and
+     * never leaves the video, so the export never shows black bars.
+     */
     private void panByDrag(float dx, float dy) {
-        if (Math.abs(dx) + Math.abs(dy) < 0.01f) {
+        if (Math.abs(dx) + Math.abs(dy) < 0.01f || videoRect.width() <= 1f) {
             return;
         }
-        float limitX = maxShiftX();
-        float limitY = maxShiftY();
-        float nextPanX = limitX > 0.5f ? CropMath.clamp(panX - dx / limitX, -1f, 1f) : 0f;
-        float nextPanY = limitY > 0.5f ? CropMath.clamp(panY - dy / limitY, -1f, 1f) : 0f;
+        CropMath.CropRect crop = CropMath.cropRect(
+                sourceWidth, sourceHeight, ratio, zoom, panX, panY);
+        float frameWidth = (crop.right - crop.left) * 0.5f * videoRect.width();
+        float frameHeight = (crop.top - crop.bottom) * 0.5f * videoRect.height();
+        float halfRangeX = (videoRect.width() - frameWidth) / 2f;
+        float halfRangeY = (videoRect.height() - frameHeight) / 2f;
+        float nextPanX = halfRangeX > 0.5f ? CropMath.clamp(panX + dx / halfRangeX, -1f, 1f) : 0f;
+        float nextPanY = halfRangeY > 0.5f ? CropMath.clamp(panY + dy / halfRangeY, -1f, 1f) : 0f;
         if (Math.abs(nextPanX - panX) > 0.0001f || Math.abs(nextPanY - panY) > 0.0001f) {
             panX = nextPanX;
             panY = nextPanY;
-            updateTransform();
+            updateCropViewRect();
             invalidate();
             notifyCropChanged();
         }
+    }
+
+    /** Changes zoom while the middle of the crop frame stays on the same spot of the video. */
+    private void applyZoomKeepingCenter(float newZoom) {
+        CropMath.CropRect before = CropMath.cropRect(
+                sourceWidth, sourceHeight, ratio, zoom, panX, panY);
+        float centerNdcX = (before.left + before.right) / 2f;
+        float centerNdcY = (before.bottom + before.top) / 2f;
+        zoom = CropMath.clamp(newZoom, CropMath.MIN_ZOOM, CropMath.MAX_ZOOM);
+        CropMath.CropRect centered = CropMath.cropRect(
+                sourceWidth, sourceHeight, ratio, zoom, 0f, 0f);
+        float halfWidthNdc = (centered.right - centered.left) / 2f;
+        float halfHeightNdc = (centered.top - centered.bottom) / 2f;
+        panX = resolvePan(centerNdcX, halfWidthNdc);
+        panY = resolvePan(centerNdcY, halfHeightNdc);
+    }
+
+    private static float resolvePan(float centerNdc, float halfSizeNdc) {
+        float maxOffset = 1f - halfSizeNdc;
+        if (maxOffset < 0.0001f) {
+            return 0f;
+        }
+        return CropMath.clamp(centerNdc / maxOffset, -1f, 1f);
     }
 
     private void notifyCropChanged() {
@@ -370,16 +515,28 @@ public class CropPreviewView extends ViewGroup {
     @Override
     protected void dispatchDraw(Canvas canvas) {
         super.dispatchDraw(canvas);
-        if (!hasClip || frameRect.width() <= 1f || frameRect.height() <= 1f) {
+        if (hasClip && playerFailed) {
+            drawError(canvas);
+            return;
+        }
+        if (!hasClip || videoRect.width() <= 1f || cropViewRect.width() <= 1f) {
             return;
         }
         float density = getResources().getDisplayMetrics().density;
-        float l = frameRect.left;
-        float t = frameRect.top;
-        float r = frameRect.right;
-        float b = frameRect.bottom;
+        float l = cropViewRect.left;
+        float t = cropViewRect.top;
+        float r = cropViewRect.right;
+        float b = cropViewRect.bottom;
         float w = r - l;
         float h = b - t;
+
+        // Dim everything outside the crop frame, so the kept area pops out.
+        float viewW = getWidth();
+        float viewH = getHeight();
+        canvas.drawRect(0f, 0f, viewW, t, dimPaint);
+        canvas.drawRect(0f, b, viewW, viewH, dimPaint);
+        canvas.drawRect(0f, t, l, b, dimPaint);
+        canvas.drawRect(r, t, viewW, b, dimPaint);
 
         // Rule-of-thirds guides.
         float gx1 = l + w / 3f;
@@ -415,6 +572,86 @@ public class CropPreviewView extends ViewGroup {
             p.setStrokeWidth(pass == 0 ? bracketShadow : bracketStroke);
             drawBrackets(canvas, cl, ct, cr, cb, len, p);
         }
+        drawWatermarks(canvas);
+    }
+
+    /** Draws suspected watermark boxes: amber while inside the crop frame, lime when cut out. */
+    private void drawWatermarks(Canvas canvas) {
+        if (watermarks.isEmpty() || videoRect.width() <= 1f) {
+            return;
+        }
+        float d = getResources().getDisplayMetrics().density;
+        float viewW = getWidth();
+        float corner = 4f * d;
+        for (int i = 0; i < watermarks.size(); i++) {
+            WatermarkMark mark = watermarks.get(i);
+            if (!mark.enabled || !mark.visibleAt(playbackMs)) {
+                continue;
+            }
+            float l = videoRect.left + mark.left * videoRect.width();
+            float t = videoRect.top + mark.top * videoRect.height();
+            float r = videoRect.left + mark.right * videoRect.width();
+            float b = videoRect.top + mark.bottom * videoRect.height();
+            RectF box = new RectF(l, t, r, b);
+            boolean inFrame = RectF.intersects(box, cropViewRect);
+            Paint fill = inFrame ? markFillWarnPaint : markFillOkPaint;
+            Paint stroke = inFrame ? markStrokeWarnPaint : markStrokeOkPaint;
+            Paint tag = inFrame ? markTagWarnPaint : markTagOkPaint;
+            stroke.setStrokeWidth((i == selectedWatermark ? 2.8f : 1.7f) * d);
+            canvas.drawRoundRect(box, corner, corner, fill);
+            canvas.drawRoundRect(box, corner, corner, stroke);
+
+            String label = inFrame ? "ЗНАК" : "ВНЕ КАДРА";
+            float textW = markTextPaint.measureText(label);
+            float tagH = 15f * d;
+            float tagW = textW + 12f * d;
+            float tagX = Math.max(2f * d, Math.min(l, viewW - tagW - 2f * d));
+            float tagY = t - tagH - 2f * d;
+            if (tagY < 2f * d) {
+                tagY = Math.min(getHeight() - tagH - 2f * d, t + 2f * d);
+            }
+            RectF tagRect = new RectF(tagX, tagY, tagX + tagW, tagY + tagH);
+            canvas.drawRoundRect(tagRect, 4f * d, 4f * d, tag);
+            float baseline = tagY + tagH / 2f - (markTextPaint.descent() + markTextPaint.ascent()) / 2f;
+            canvas.drawText(label, tagX + 6f * d, baseline, markTextPaint);
+        }
+    }
+
+    /** Index of the active mark under the finger, or -1. Picks the smallest box. */
+    private int hitWatermark(float x, float y) {
+        int best = -1;
+        float bestArea = Float.MAX_VALUE;
+        float slop = 10f * getResources().getDisplayMetrics().density;
+        for (int i = 0; i < watermarks.size(); i++) {
+            WatermarkMark mark = watermarks.get(i);
+            if (!mark.enabled || !mark.visibleAt(playbackMs)) {
+                continue;
+            }
+            float l = videoRect.left + mark.left * videoRect.width() - slop;
+            float t = videoRect.top + mark.top * videoRect.height() - slop;
+            float r = videoRect.left + mark.right * videoRect.width() + slop;
+            float b = videoRect.top + mark.bottom * videoRect.height() + slop;
+            if (x >= l && x <= r && y >= t && y <= b) {
+                float area = (r - l) * (b - t);
+                if (area < bestArea) {
+                    bestArea = area;
+                    best = i;
+                }
+            }
+        }
+        return best;
+    }
+
+    private void drawError(Canvas canvas) {
+        float density = getResources().getDisplayMetrics().density;
+        Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
+        text.setColor(Color.argb(230, 255, 255, 255));
+        text.setTextSize(13f * density);
+        text.setTextAlign(Paint.Align.CENTER);
+        canvas.drawText("Не удалось открыть видео", getWidth() / 2f, getHeight() / 2f, text);
+        text.setTextSize(11f * density);
+        text.setColor(Color.argb(170, 255, 255, 255));
+        canvas.drawText("Выберите другой ролик", getWidth() / 2f, getHeight() / 2f + 18f * density, text);
     }
 
     private static void drawBrackets(Canvas canvas, float l, float t, float r, float b, float len, Paint paint) {

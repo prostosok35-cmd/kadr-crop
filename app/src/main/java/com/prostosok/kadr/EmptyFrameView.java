@@ -20,6 +20,7 @@ public class EmptyFrameView extends View {
     private final Paint cornerPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF rect = new RectF();
     private final Path playPath = new Path();
+    private LinearGradient accentGradient;
 
     public EmptyFrameView(Context context) {
         this(context, null);
@@ -40,6 +41,17 @@ public class EmptyFrameView extends View {
 
     private float dp(float value) {
         return value * getResources().getDisplayMetrics().density;
+    }
+
+    @Override
+    protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+        super.onSizeChanged(w, h, oldw, oldh);
+        float cx = w / 2f;
+        float cy = h / 2f;
+        float half = dp(27);
+        accentGradient = new LinearGradient(
+                cx - half, cy - half, cx + half, cy + half,
+                0xFFE7FF7C, 0xFFC4F13B, Shader.TileMode.CLAMP);
     }
 
     @Override
@@ -70,11 +82,8 @@ public class EmptyFrameView extends View {
         // Front lime tile.
         float frontHalf = dp(27);
         rect.set(cx - frontHalf, cy - frontHalf, cx + frontHalf, cy + frontHalf);
-        accentPaint.setShader(new LinearGradient(
-                rect.left, rect.top, rect.right, rect.bottom,
-                0xFFE7FF7C, 0xFFC4F13B, Shader.TileMode.CLAMP));
+        accentPaint.setShader(accentGradient);
         canvas.drawRoundRect(rect, dp(15), dp(15), accentPaint);
-        accentPaint.setShader(null);
 
         // Crop brackets inside the tile.
         float inset = dp(12);
