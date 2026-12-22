@@ -430,13 +430,19 @@
                     android:layout_height="match_parent" />
             </FrameLayout>
 
+            <com.prostosok.kadr.VideoScrubber
+                android:id="@+id/scrubber"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp" />
+
             <TextView
                 android:id="@+id/trimHint"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
+                android:layout_marginTop="2dp"
                 android:includeFontPadding="false"
-                android:text="Тяните жёлтые ручки — обрезать · тяните середину окна — двигать"
+                android:text="Ползунок под кадрами — листать видео · жёлтые ручки — обрезать · середина окна — двигать"
                 android:textColor="@color/text_tertiary"
                 android:textSize="10sp" />
         </LinearLayout>

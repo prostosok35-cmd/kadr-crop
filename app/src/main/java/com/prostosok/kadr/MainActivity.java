@@ -161,6 +161,19 @@ public class MainActivity extends ComponentActivity {
     private int pendingResultSuccess = -1;
     private int pendingResultFailed;
     private int trimStripGeneration;
+    private VideoScrubber scrubber;
+    private boolean resumeAfterScrub;
+
+    /** Follows playback and draws the playhead on the scrubber; loops inside the trim window. */
+    private final Runnable playheadTicker = new Runnable() {
+        @Override
+        public void run() {
+            syncScrubberFromPlayer();
+            if (player != null && player.isPlaying()) {
+                mainHandler.postDelayed(this, 60L);
+            }
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -467,6 +480,7 @@ public class MainActivity extends ComponentActivity {
         sizeInput = findViewById(R.id.sizeInput);
         trimSlider = findViewById(R.id.trimSlider);
         trimInfo = findViewById(R.id.trimInfo);
+        scrubber = findViewById(R.id.scrubber);
 
         sizeInput.setText(customWidth + "x" + customHeight);
         sizeInput.setOnFocusChangeListener((v, hasFocus) -> {
@@ -508,12 +522,53 @@ public class MainActivity extends ComponentActivity {
                 }
                 selected.trimStartMs = startMs;
                 selected.trimEndMs = endMs;
+                long[] window = selected.effectiveTrim();
                 if (player != null) {
-                    // Restart the preview inside the new window so playback starts at the left handle.
-                    player.setMediaItem(buildPreviewMediaItem(selected));
-                    player.prepare();
+                    // Restart the preview at the left handle of the new window.
+                    player.seekTo(window[0]);
+                }
+                if (scrubber != null) {
+                    scrubber.setPosition(window[0]);
                 }
                 refreshUi();
+            }
+        });
+        scrubber.setListener(new VideoScrubber.Listener() {
+            @Override
+            public void onScrubStarted() {
+                resumeAfterScrub = player != null && player.isPlaying();
+                mainHandler.removeCallbacks(playheadTicker);
+                if (player != null && player.isPlaying()) {
+                    player.pause();
+                }
+            }
+
+            @Override
+            public void onScrubMoved(long positionMs) {
+                if (player != null && selected != null) {
+                    // The preview is not clipped, so any position in the full video works.
+                    player.seekTo(positionMs);
+                }
+            }
+
+            @Override
+            public void onScrubEnded(long positionMs) {
+                if (selected == null) {
+                    resumeAfterScrub = false;
+                    return;
+                }
+                long[] window = selected.effectiveTrim();
+                long target = positionMs;
+                if (target >= window[1] || target < window[0]) {
+                    target = window[0];
+                }
+                if (player != null) {
+                    player.seekTo(target);
+                    if (resumeAfterScrub) {
+                        player.play();
+                    }
+                }
+                resumeAfterScrub = false;
             }
         });
         updateTrimUi();
@@ -553,10 +608,19 @@ public class MainActivity extends ComponentActivity {
             trimSlider.setStrip(null);
             trimSlider.setGestureEnabled(false);
             trimSlider.invalidate();
+            if (scrubber != null) {
+                scrubber.setDuration(0L);
+                scrubber.setPosition(0L);
+                scrubber.setGestureEnabled(false);
+            }
             return;
         }
         trimSlider.setDuration(selected.durationMs);
         trimSlider.setGestureEnabled(!rendering);
+        if (scrubber != null) {
+            scrubber.setDuration(selected.durationMs);
+            scrubber.setGestureEnabled(!rendering);
+        }
         if (selected.hasTrim()) {
             long[] window = selected.effectiveTrim();
             trimSlider.setRange(window[0], window[1]);
@@ -710,6 +774,9 @@ public class MainActivity extends ComponentActivity {
         boolean trimActive = hasItems && idle && selected != null;
         if (trimSlider != null) {
             trimSlider.setGestureEnabled(trimActive);
+        }
+        if (scrubber != null) {
+            scrubber.setGestureEnabled(trimActive);
         }
         updateTrimInfo();
 
@@ -1215,23 +1282,34 @@ public class MainActivity extends ComponentActivity {
         previewView.setClip(selected);
         player.setMediaItem(buildPreviewMediaItem(selected));
         player.prepare();
+        if (scrubber != null) {
+            scrubber.setDuration(selected.durationMs);
+            scrubber.setPosition(selected.effectiveTrim()[0]);
+        }
         updateCropUi();
         updatePlayUi(false);
     }
 
-    /** Preview plays only the selected window, so it matches what the render will save. */
+    /**
+     * Preview plays the full file so the scrubber can show any frame. The trim window is enforced
+     * while playback runs, so the preview still matches what the render will save.
+     */
     private MediaItem buildPreviewMediaItem(VideoItem item) {
-        MediaItem.Builder builder = new MediaItem.Builder().setUri(item.uri);
-        if (item.hasTrim()) {
-            long[] window = item.effectiveTrim();
-            if (window[1] > window[0]) {
-                builder.setClippingConfiguration(new MediaItem.ClippingConfiguration.Builder()
-                        .setStartPositionMs(window[0])
-                        .setEndPositionMs(window[1])
-                        .build());
-            }
+        return new MediaItem.Builder().setUri(item.uri).build();
+    }
+
+    /** Moves the playhead to the current player position and loops playback inside the trim window. */
+    private void syncScrubberFromPlayer() {
+        if (scrubber == null || player == null || selected == null) {
+            return;
         }
-        return builder.build();
+        long[] window = selected.effectiveTrim();
+        long pos = player.getCurrentPosition();
+        if (player.isPlaying() && (pos >= window[1] - 1L || pos < window[0] - 1L)) {
+            player.seekTo(window[0]);
+            pos = window[0];
+        }
+        scrubber.setPosition(Math.max(0L, Math.min(pos, selected.durationMs)));
     }
 
     private void createPlayer() {
@@ -1244,6 +1322,18 @@ public class MainActivity extends ComponentActivity {
             @Override
             public void onIsPlayingChanged(boolean isPlaying) {
                 updatePlayUi(isPlaying);
+                mainHandler.removeCallbacks(playheadTicker);
+                if (isPlaying) {
+                    mainHandler.post(playheadTicker);
+                } else {
+                    syncScrubberFromPlayer();
+                }
+            }
+
+            @Override
+            public void onPositionDiscontinuity(Player.PositionInfo oldPosition,
+                    Player.PositionInfo newPosition, int reason) {
+                syncScrubberFromPlayer();
             }
 
             @Override
@@ -1258,6 +1348,8 @@ public class MainActivity extends ComponentActivity {
     }
 
     private void releasePlayer() {
+        mainHandler.removeCallbacks(playheadTicker);
+        resumeAfterScrub = false;
         if (player != null) {
             previewView.setPlayer(null);
             player.release();
@@ -1279,6 +1371,11 @@ public class MainActivity extends ComponentActivity {
         if (player.isPlaying()) {
             player.pause();
         } else {
+            long[] window = selected.effectiveTrim();
+            long pos = player.getCurrentPosition();
+            if (pos < window[0] || pos >= window[1] - 1L) {
+                player.seekTo(window[0]);
+            }
             player.play();
         }
     }
@@ -1292,8 +1389,10 @@ public class MainActivity extends ComponentActivity {
         selected.panY = 0f;
         selected.clearTrim();
         if (player != null) {
-            player.setMediaItem(buildPreviewMediaItem(selected));
-            player.prepare();
+            player.seekTo(0L);
+        }
+        if (scrubber != null) {
+            scrubber.setPosition(0L);
         }
         previewView.setCropParams(1f, 0f, 0f);
         updateTrimUi();
