@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://kadr-download-89c7w9-preview.freebuff.site/kadr-crop-v1.5.1.apk"><img alt="Скачать APK v1.5.1" src="https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C-APK%20v1.5.1-d9ff57?style=for-the-badge&labelColor=101408&color=d9ff57"></a>
+  <a href="https://kadr-download-89c7w9-preview.freebuff.site/kadr-crop-v1.5.2.apk"><img alt="Скачать APK v1.5.2" src="https://img.shields.io/badge/%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C-APK%20v1.5.2-d9ff57?style=for-the-badge&labelColor=101408&color=d9ff57"></a>
   <img alt="Android 10+" src="https://img.shields.io/badge/Android-10%2B-3ddc84?style=for-the-badge&logo=android&logoColor=white&labelColor=101408">
   <img alt="Офлайн" src="https://img.shields.io/badge/%D1%81%D0%B5%D1%82%D1%8C-%D0%BD%D0%B5%20%D0%BD%D1%83%D0%B6%D0%BD%D0%B0-9aa4b2?style=for-the-badge&labelColor=101408">
   <img alt="Лицензия MIT" src="https://img.shields.io/badge/%D0%BB%D0%B8%D1%86%D0%B5%D0%BD%D0%B7%D0%B8%D1%8F-MIT-9aa4b2?style=for-the-badge&labelColor=101408">
@@ -17,8 +17,8 @@
 
 <p align="center">
   <a href="https://kadr-download-89c7w9-preview.freebuff.site/"><b>Страница загрузки</b></a> ·
-  <a href="https://kadr-download-89c7w9-preview.freebuff.site/download"><b>Скачать APK v1.5.1</b></a> ·
-  <a href="https://github.com/prostosok35-cmd/kadr-crop/releases/tag/v1.5.1"><b>Релиз на GitHub</b></a>
+  <a href="https://kadr-download-89c7w9-preview.freebuff.site/download"><b>Скачать APK v1.5.2</b></a> ·
+  <a href="https://github.com/prostosok35-cmd/kadr-crop/releases/tag/v1.5.2"><b>Релиз на GitHub</b></a>
 </p>
 
 ---
@@ -51,17 +51,17 @@
 ### Поиск знаков
 
 - В разделе **«ЗНАКИ»** нажмите **«Найти знаки»** — сканер автоматически запускается и при открытии ролика.
-- Оранжевая рамка на превью и оранжевая полоса на дорожке кадров показывают, где и когда виден знак. Тап по рамке или строке в списке перематывает к этому месту.
+- Оранжевая рамка с номером на превью и оранжевая отметка на дорожке кадров показывают, где и когда виден знак. Номера совпадают с номерами строк в списке «ЗНАКИ». Тап по рамке или строке в списке перематывает к этому месту.
 - **«Не знак»** убирает ложную находку; **«Подобрать кадр без знаков»** сдвигает рамку обрезки в обход отмеченных мест.
 - **«＋ Фото»** — выбрать одну картинку и проверить её на знаки. Кнопка **«✕ Закрыть фото»** возвращает к видео.
 - Это подсказка, а не гарантия: рамки стоит проверить глазами.
 
 ## Скачать и установить
 
-- **APK:** [`kadr-crop-v1.5.1.apk`](https://kadr-download-89c7w9-preview.freebuff.site/kadr-crop-v1.5.1.apk) (≈ 12 МБ)
-- **Версия:** `1.5.1` (versionCode `8`)
+- **APK:** [`kadr-crop-v1.5.2.apk`](https://kadr-download-89c7w9-preview.freebuff.site/kadr-crop-v1.5.2.apk) (≈ 12 МБ)
+- **Версия:** `1.5.2` (versionCode `9`)
 - **Требования:** Android 10 (API 29) или новее, портретный экран телефона
-- **SHA-256:** `490ffcfca78d0f5b78840cfffba2160a629b015a68a7f9f780e8ec155a563dd8`
+- **SHA-256:** `a340d1dc72cefeb39c52fd2ae3ab66c2620ccc3138803d522a9c0c59c09c40f8`
 
 1. Скачайте APK на телефон.
 2. Откройте файл и разрешите установку из этого источника, если система попросит.

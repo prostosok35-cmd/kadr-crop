@@ -13,6 +13,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ImageView;
 import androidx.annotation.Nullable;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import androidx.media3.common.Player;
@@ -62,6 +63,7 @@ public class CropPreviewView extends ViewGroup {
     private final Paint markTagWarnPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint markTagOkPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint markTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint markShadowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     private List<WatermarkMark> watermarks = Collections.emptyList();
     private int selectedWatermark = -1;
@@ -134,9 +136,9 @@ public class CropPreviewView extends ViewGroup {
         int warning = context.getColor(R.color.warning);
         int accent = context.getColor(R.color.accent);
         markFillWarnPaint.setStyle(Paint.Style.FILL);
-        markFillWarnPaint.setColor(Color.argb(52, 255, 180, 84));
+        markFillWarnPaint.setColor(Color.argb(42, 255, 180, 84));
         markFillOkPaint.setStyle(Paint.Style.FILL);
-        markFillOkPaint.setColor(Color.argb(26, 217, 255, 87));
+        markFillOkPaint.setColor(Color.argb(22, 217, 255, 87));
         markStrokeWarnPaint.setStyle(Paint.Style.STROKE);
         markStrokeWarnPaint.setColor(warning);
         markStrokeOkPaint.setStyle(Paint.Style.STROKE);
@@ -146,8 +148,11 @@ public class CropPreviewView extends ViewGroup {
         markTagOkPaint.setStyle(Paint.Style.FILL);
         markTagOkPaint.setColor(accent);
         markTextPaint.setColor(context.getColor(R.color.accent_ink));
-        markTextPaint.setTextSize(9f * getResources().getDisplayMetrics().scaledDensity);
+        markTextPaint.setTextSize(10f * getResources().getDisplayMetrics().scaledDensity);
         markTextPaint.setFakeBoldText(true);
+        markTextPaint.setTextAlign(Paint.Align.LEFT);
+        markShadowPaint.setStyle(Paint.Style.STROKE);
+        markShadowPaint.setColor(Color.argb(160, 0, 0, 0));
     }
 
     /** Shares the candidate marks of the current clip with the stage. */
@@ -575,14 +580,20 @@ public class CropPreviewView extends ViewGroup {
         drawWatermarks(canvas);
     }
 
-    /** Draws suspected watermark boxes: amber while inside the crop frame, lime when cut out. */
+    /**
+     * Draws suspected watermark boxes: amber while inside the crop frame, lime when outside.
+     * Each box carries the number of its row in the list, so list and preview match at a glance.
+     * Tags never pile up: a tag that collides with an earlier one moves below or inside its box.
+     */
     private void drawWatermarks(Canvas canvas) {
         if (watermarks.isEmpty() || videoRect.width() <= 1f) {
             return;
         }
         float d = getResources().getDisplayMetrics().density;
-        float viewW = getWidth();
         float corner = 4f * d;
+        float margin = 2f * d;
+        float tagH = 16f * d;
+        List<RectF> usedTags = new ArrayList<>();
         for (int i = 0; i < watermarks.size(); i++) {
             WatermarkMark mark = watermarks.get(i);
             if (!mark.enabled || !mark.visibleAt(playbackMs)) {
@@ -594,27 +605,58 @@ public class CropPreviewView extends ViewGroup {
             float b = videoRect.top + mark.bottom * videoRect.height();
             RectF box = new RectF(l, t, r, b);
             boolean inFrame = RectF.intersects(box, cropViewRect);
+            boolean selected = i == selectedWatermark;
             Paint fill = inFrame ? markFillWarnPaint : markFillOkPaint;
             Paint stroke = inFrame ? markStrokeWarnPaint : markStrokeOkPaint;
             Paint tag = inFrame ? markTagWarnPaint : markTagOkPaint;
-            stroke.setStrokeWidth((i == selectedWatermark ? 2.8f : 1.7f) * d);
+            // Dark outline first, so the box stays visible on bright footage.
+            markShadowPaint.setStrokeWidth((selected ? 5.5f : 4.2f) * d);
+            canvas.drawRoundRect(box, corner, corner, markShadowPaint);
             canvas.drawRoundRect(box, corner, corner, fill);
+            stroke.setStrokeWidth((selected ? 3.2f : 2.2f) * d);
             canvas.drawRoundRect(box, corner, corner, stroke);
 
-            String label = inFrame ? "ЗНАК" : "ВНЕ КАДРА";
+            String label = String.valueOf(i + 1);
             float textW = markTextPaint.measureText(label);
-            float tagH = 15f * d;
-            float tagW = textW + 12f * d;
-            float tagX = Math.max(2f * d, Math.min(l, viewW - tagW - 2f * d));
-            float tagY = t - tagH - 2f * d;
-            if (tagY < 2f * d) {
-                tagY = Math.min(getHeight() - tagH - 2f * d, t + 2f * d);
-            }
+            float tagW = Math.max(tagH, textW + 9f * d);
+            float tagX = Math.max(videoRect.left + margin,
+                    Math.min(l, videoRect.right - tagW - margin));
+            float tagY = pickTagY(t, b, tagH, margin, tagX, tagW, usedTags);
             RectF tagRect = new RectF(tagX, tagY, tagX + tagW, tagY + tagH);
+            usedTags.add(tagRect);
             canvas.drawRoundRect(tagRect, 4f * d, 4f * d, tag);
-            float baseline = tagY + tagH / 2f - (markTextPaint.descent() + markTextPaint.ascent()) / 2f;
-            canvas.drawText(label, tagX + 6f * d, baseline, markTextPaint);
+            float baseline = tagY + tagH / 2f
+                    - (markTextPaint.descent() + markTextPaint.ascent()) / 2f;
+            canvas.drawText(label, tagX + (tagW - textW) / 2f, baseline, markTextPaint);
         }
+    }
+
+    /** Picks the first free spot for a mark tag: above the box, below it, or inside its top. */
+    private float pickTagY(float boxTop, float boxBottom, float tagH, float margin,
+                           float tagX, float tagW, List<RectF> usedTags) {
+        float minY = videoRect.top + margin;
+        float maxY = Math.max(minY, videoRect.bottom - tagH - margin);
+        float[] candidates = {boxTop - tagH - margin, boxBottom + margin, boxTop + margin};
+        float fallback = clampTo(candidates[0], minY, maxY);
+        for (float candidate : candidates) {
+            float y = clampTo(candidate, minY, maxY);
+            RectF probe = new RectF(tagX - margin, y - margin, tagX + tagW + margin, y + tagH + margin);
+            boolean free = true;
+            for (RectF used : usedTags) {
+                if (RectF.intersects(probe, used)) {
+                    free = false;
+                    break;
+                }
+            }
+            if (free) {
+                return y;
+            }
+        }
+        return fallback;
+    }
+
+    private static float clampTo(float value, float min, float max) {
+        return Math.max(min, Math.min(max, value));
     }
 
     /** Index of the active mark under the finger, or -1. Picks the smallest box. */

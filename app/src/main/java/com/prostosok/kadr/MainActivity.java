@@ -17,7 +17,10 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.OpenableColumns;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
 import android.text.TextUtils;
+import android.text.style.ForegroundColorSpan;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -30,6 +33,7 @@ import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import androidx.activity.ComponentActivity;
@@ -210,7 +214,12 @@ public class MainActivity extends ComponentActivity {
     private VideoItem photoItem;
     @Nullable
     private VideoItem videoBeforePhoto;
+    private ScrollView watermarkScroll;
     private LinearLayout watermarkList;
+    /** At most this many mark rows are visible before the list starts to scroll. */
+    private static final int MARK_LIST_MAX_ROWS = 3;
+    private static final int MARK_ROW_HEIGHT_DP = 38;
+    private static final int MARK_ROW_GAP_DP = 5;
     private TextView applyMarksButton;
     private TextView watermarkHint;
     private ExecutorService scanExecutor;
@@ -468,6 +477,7 @@ public class MainActivity extends ComponentActivity {
         timeRow = findViewById(R.id.timeRow);
         trimSliderBox = findViewById(R.id.trimSliderBox);
         trimHint = findViewById(R.id.trimHint);
+        watermarkScroll = findViewById(R.id.watermarkScroll);
         watermarkList = findViewById(R.id.watermarkList);
         applyMarksButton = findViewById(R.id.applyMarksButton);
         watermarkHint = findViewById(R.id.watermarkHint);
@@ -1969,8 +1979,8 @@ public class MainActivity extends ComponentActivity {
         } else {
             watermarkHint.setVisibility(View.VISIBLE);
             watermarkHint.setText(photo
-                    ? "Возможно, это знаки на фото. Нажмите на строку — покажу место. Уберите лишние, если это не знак."
-                    : "Возможно, это знаки в любом месте кадра. Нажмите на строку — покажу место и время. Уберите лишние, если это не знак.");
+                    ? "Возможно, это знаки на фото. Номер на картинке — номер строки. Нажмите на строку, чтобы перейти к знаку. Уберите лишние, если это не знак."
+                    : "Возможно, это знаки в любом месте кадра. Номер на превью — номер строки. Оранжевый — попадёт в кадр, зелёный — уйдёт при обрезке. Уберите лишние, если это не знак.");
         }
 
         StringBuilder signature = new StringBuilder();
@@ -1986,10 +1996,17 @@ public class MainActivity extends ComponentActivity {
         }
         watermarkUiSignature = signature.toString();
         watermarkList.removeAllViews();
-        watermarkList.setVisibility(marks.isEmpty() ? View.GONE : View.VISIBLE);
         for (int i = 0; i < marks.size(); i++) {
             watermarkList.addView(buildMarkRow(i, marks.get(i)));
         }
+        // Cap the list height so a long list of marks never squeezes the preview stage.
+        int shownRows = Math.min(marks.size(), MARK_LIST_MAX_ROWS);
+        int listHeight = shownRows * MARK_ROW_HEIGHT_DP
+                + Math.max(0, shownRows - 1) * MARK_ROW_GAP_DP;
+        ViewGroup.LayoutParams scrollParams = watermarkScroll.getLayoutParams();
+        scrollParams.height = marks.isEmpty() ? 0 : dp(listHeight);
+        watermarkScroll.setLayoutParams(scrollParams);
+        watermarkScroll.setVisibility(marks.isEmpty() ? View.GONE : View.VISIBLE);
     }
 
     private boolean idleForMarks() {
@@ -2012,10 +2029,10 @@ public class MainActivity extends ComponentActivity {
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setBackgroundResource(R.drawable.bg_mark_row);
-        row.setPadding(dp(10), dp(5), dp(4), dp(5));
+        row.setPadding(dp(11), 0, dp(4), 0);
         LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rowParams.topMargin = index == 0 ? 0 : dp(5);
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(MARK_ROW_HEIGHT_DP));
+        rowParams.topMargin = index == 0 ? 0 : dp(MARK_ROW_GAP_DP);
         row.setLayoutParams(rowParams);
         row.setSelected(index == selectedWatermark);
         row.setClickable(true);
@@ -2027,9 +2044,16 @@ public class MainActivity extends ComponentActivity {
         title.setIncludeFontPadding(false);
         title.setSingleLine(true);
         title.setEllipsize(TextUtils.TruncateAt.END);
-        title.setText((index + 1) + "  ·  " + when + "  ·  " + status);
-        title.setTextColor(getColor(index == selectedWatermark
-                ? R.color.accent : (mark.enabled ? R.color.text_primary : R.color.text_tertiary)));
+        String head = (index + 1) + "  ·  " + when + "  ·  ";
+        SpannableStringBuilder line = new SpannableStringBuilder(head).append(status);
+        line.setSpan(new ForegroundColorSpan(getColor(mark.enabled
+                        ? R.color.text_primary : R.color.text_tertiary)),
+                0, head.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        int statusColor = !mark.enabled ? getColor(R.color.text_tertiary)
+                : (inside ? getColor(R.color.warning) : getColor(R.color.accent));
+        line.setSpan(new ForegroundColorSpan(statusColor),
+                head.length(), line.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        title.setText(line);
         row.addView(title, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
