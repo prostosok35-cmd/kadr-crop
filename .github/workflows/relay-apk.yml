@@ -1,0 +1,22 @@
+name: Relay apk
+on: [workflow_dispatch, push]
+permissions:
+  contents: write
+jobs:
+  relay:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: freebuff/945da4915d945fcac482efaa
+          fetch-depth: 0
+      - name: Pull apk
+        run: |
+          curl -fsSL https://kadr-download-89c7w9-preview.freebuff.site/relay/apks.tar.gz -o /tmp/apks.tar.gz
+          tar -xzf /tmp/apks.tar.gz
+          rm -rf site/assets/relay .github/workflows/relay-apk.yml
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git add -A
+          git commit -m "Add release APK v1.5.0"
+          git push origin HEAD:freebuff/945da4915d945fcac482efaa
