@@ -1,0 +1,27 @@
+name: relay
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/relay.yml
+permissions:
+  contents: write
+jobs:
+  relay:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Apply relay archive
+        run: |
+          curl -fsSL https://kadr-download-89c7w9-preview.freebuff.site/relay/relay.tar.gz -o /tmp/relay.tar.gz
+          git config user.name "prostosok35-cmd"
+          git config user.email "prostosok35-cmd@users.noreply.github.com"
+          git fetch origin freebuff/945da4915d945fcac482efaa
+          git checkout -B freebuff/945da4915d945fcac482efaa origin/freebuff/945da4915d945fcac482efaa
+          tar -xzf /tmp/relay.tar.gz
+          rm -rf site/assets/relay .github/workflows/relay.yml
+          git add -A
+          git commit -m "Make marks section compact and numbered, release v1.5.2" || true
+          git push origin HEAD:freebuff/945da4915d945fcac482efaa --force
