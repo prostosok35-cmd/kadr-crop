@@ -121,6 +121,51 @@ public class WatermarkDetectorTest {
     }
 
     @Test
+    public void findsCornerLogoOnlyInPartOfClip() {
+        List<int[]> list = new ArrayList<>();
+        for (int i = 0; i < N; i++) {
+            int[] frame = background(i);
+            // Corner logo shows up only on the last four frames.
+            if (i >= 8) {
+                paintBox(frame, 72, 4, 92, 13);
+            }
+            list.add(frame);
+        }
+        List<WatermarkMark> marks = WatermarkDetector.detect(list, W, H, times(), N * 1000L);
+        WatermarkMark logo = findCentered(marks, 82f / W, 8.5f / H);
+        assertNotNull("logo shown only in part of the clip should be found", logo);
+        assertTrue(logo.kind == WatermarkMark.KIND_APPEARING);
+        assertTrue("range should start near frame 8", logo.startMs <= 8500L);
+        assertTrue("range should reach the end", logo.endMs >= 10500L);
+    }
+
+    @Test
+    public void findsMovingMark() {
+        List<int[]> list = new ArrayList<>();
+        for (int i = 0; i < N; i++) {
+            int[] frame = background(i);
+            // A small mark slides along the top of the frame on frames 2..9.
+            if (i >= 2 && i <= 9) {
+                int x1 = 4 + (i - 2) * 7;
+                paintBox(frame, x1, 4, x1 + 16, 13);
+            }
+            list.add(frame);
+        }
+        List<WatermarkMark> marks = WatermarkDetector.detect(list, W, H, times(), N * 1000L);
+        WatermarkMark moving = null;
+        for (WatermarkMark mark : marks) {
+            if (mark.top < 0.35f && mark.bottom > 0.03f
+                    && mark.left < 0.15f && mark.right > 0.55f) {
+                moving = mark;
+                break;
+            }
+        }
+        assertNotNull("moving mark should be found", moving);
+        assertTrue("range should cover the moving mark",
+                moving.startMs <= 3000L && moving.endMs >= 8500L);
+    }
+
+    @Test
     public void findsMarksOnSinglePhoto() {
         int[] photo = background(0);
         // Corner logo and a centre caption line on one still picture.
