@@ -519,13 +519,21 @@
                     android:textSize="11sp" />
             </LinearLayout>
 
-            <LinearLayout
-                android:id="@+id/watermarkList"
+            <ScrollView
+                android:id="@+id/watermarkScroll"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
-                android:orientation="vertical"
-                android:visibility="gone" />
+                android:overScrollMode="never"
+                android:scrollbars="none"
+                android:visibility="gone">
+
+                <LinearLayout
+                    android:id="@+id/watermarkList"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical" />
+            </ScrollView>
 
             <TextView
                 android:id="@+id/applyMarksButton"

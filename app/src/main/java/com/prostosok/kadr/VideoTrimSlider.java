@@ -224,7 +224,11 @@ public class VideoTrimSlider extends View {
         drawTimeLabels(canvas, sx, ex, w, h);
     }
 
-    /** Amber veil plus a solid top bar over every time range that holds a suspected mark. */
+    /**
+     * Marks time ranges that hold a suspected watermark: a solid amber bar at the top of the rail,
+     * plus an amber veil only for time-limited marks. Static marks run for the whole clip, so a
+     * veil would tint every frame and hide the filmstrip under it.
+     */
     private void drawWatermarkBands(Canvas canvas, float railLeft, float railWidth, float h) {
         if (watermarks.isEmpty() || durationMs <= 0L) {
             return;
@@ -249,7 +253,9 @@ public class VideoTrimSlider extends View {
             if (x2 <= x1) {
                 continue;
             }
-            canvas.drawRect(x1, 0f, x2, h, markVeilPaint);
+            if (mark.kind == WatermarkMark.KIND_APPEARING) {
+                canvas.drawRect(x1, 0f, x2, h, markVeilPaint);
+            }
             RectF bar = new RectF(x1, 1.5f * density, x2, 6.5f * density);
             canvas.drawRoundRect(bar, radius, radius, markBarPaint);
         }
