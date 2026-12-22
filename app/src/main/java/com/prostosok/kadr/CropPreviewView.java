@@ -1,6 +1,7 @@
 package com.prostosok.kadr;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -10,7 +11,10 @@ import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.ImageView;
 import androidx.annotation.Nullable;
+import java.util.Collections;
+import java.util.List;
 import androidx.media3.common.Player;
 import androidx.media3.ui.PlayerView;
 
@@ -32,6 +36,9 @@ public class CropPreviewView extends ViewGroup {
 
         /** Called when the user taps the stage without dragging; toggles playback. */
         void onPreviewTapped();
+
+        /** Called when the user taps a suspected watermark box on the preview. */
+        void onWatermarkTapped(int index);
     }
 
     private static final float INSET_SIDE_DP = 12f;
@@ -40,6 +47,7 @@ public class CropPreviewView extends ViewGroup {
     private static final float INSET_BOTTOM_DP = 12f;
 
     private final PlayerView playerView;
+    private final ImageView photoView;
     private final RectF videoRect = new RectF();
     private final RectF cropViewRect = new RectF();
     private final Paint dimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -47,6 +55,20 @@ public class CropPreviewView extends ViewGroup {
     private final Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint shadowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint bracketPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint markFillWarnPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint markFillOkPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint markStrokeWarnPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint markStrokeOkPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint markTagWarnPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint markTagOkPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint markTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    private List<WatermarkMark> watermarks = Collections.emptyList();
+    private int selectedWatermark = -1;
+    private long playbackMs;
+    private float touchDownX;
+    private float touchDownY;
+    private boolean touchMoved;
 
     private float ratio = 1f;
     private float zoom = 1f;
@@ -84,6 +106,11 @@ public class CropPreviewView extends ViewGroup {
         playerView.setFocusable(false);
         playerView.setBackgroundColor(Color.BLACK);
 
+        photoView = new ImageView(context);
+        photoView.setScaleType(ImageView.ScaleType.FIT_XY);
+        photoView.setVisibility(GONE);
+        addView(photoView);
+
         dimPaint.setColor(Color.argb(150, 11, 12, 15));
 
         gridPaint.setStyle(Paint.Style.STROKE);
@@ -103,6 +130,41 @@ public class CropPreviewView extends ViewGroup {
         bracketPaint.setColor(context.getColor(R.color.accent));
         bracketPaint.setStrokeCap(Paint.Cap.ROUND);
         bracketPaint.setStrokeJoin(Paint.Join.ROUND);
+
+        int warning = context.getColor(R.color.warning);
+        int accent = context.getColor(R.color.accent);
+        markFillWarnPaint.setStyle(Paint.Style.FILL);
+        markFillWarnPaint.setColor(Color.argb(52, 255, 180, 84));
+        markFillOkPaint.setStyle(Paint.Style.FILL);
+        markFillOkPaint.setColor(Color.argb(26, 217, 255, 87));
+        markStrokeWarnPaint.setStyle(Paint.Style.STROKE);
+        markStrokeWarnPaint.setColor(warning);
+        markStrokeOkPaint.setStyle(Paint.Style.STROKE);
+        markStrokeOkPaint.setColor(accent);
+        markTagWarnPaint.setStyle(Paint.Style.FILL);
+        markTagWarnPaint.setColor(warning);
+        markTagOkPaint.setStyle(Paint.Style.FILL);
+        markTagOkPaint.setColor(accent);
+        markTextPaint.setColor(context.getColor(R.color.accent_ink));
+        markTextPaint.setTextSize(9f * getResources().getDisplayMetrics().scaledDensity);
+        markTextPaint.setFakeBoldText(true);
+    }
+
+    /** Shares the candidate marks of the current clip with the stage. */
+    public void setWatermarks(List<WatermarkMark> marks, int selectedIndex) {
+        this.watermarks = marks == null ? Collections.emptyList() : marks;
+        this.selectedWatermark = selectedIndex;
+        invalidate();
+    }
+
+    /** Tells the stage which moment of the clip is on screen, to show time-limited marks. */
+    public void setPlaybackMs(long ms) {
+        if (playbackMs != ms) {
+            playbackMs = ms;
+            if (!watermarks.isEmpty()) {
+                invalidate();
+            }
+        }
     }
 
     public void setListener(@Nullable Listener listener) {
@@ -113,6 +175,20 @@ public class CropPreviewView extends ViewGroup {
         this.player = player;
         clearError();
         playerView.setPlayer(player);
+    }
+
+    /** Shows a still photo on the stage instead of the video; {@code null} returns to video. */
+    public void setPhoto(@Nullable Bitmap bitmap) {
+        if (bitmap == null) {
+            photoView.setImageDrawable(null);
+            photoView.setVisibility(GONE);
+            playerView.setVisibility(VISIBLE);
+        } else {
+            photoView.setImageBitmap(bitmap);
+            photoView.setVisibility(VISIBLE);
+            playerView.setVisibility(INVISIBLE);
+        }
+        invalidate();
     }
 
     public void setTemplateRatio(float ratio) {
@@ -220,9 +296,10 @@ public class CropPreviewView extends ViewGroup {
         float top = insetTop + (availableHeight - videoHeight) / 2f;
         videoRect.set(left, top, left + videoWidth, top + videoHeight);
 
-        playerView.measure(
-                MeasureSpec.makeMeasureSpec(Math.max(1, Math.round(videoWidth)), MeasureSpec.EXACTLY),
-                MeasureSpec.makeMeasureSpec(Math.max(1, Math.round(videoHeight)), MeasureSpec.EXACTLY));
+        int childW = MeasureSpec.makeMeasureSpec(Math.max(1, Math.round(videoWidth)), MeasureSpec.EXACTLY);
+        int childH = MeasureSpec.makeMeasureSpec(Math.max(1, Math.round(videoHeight)), MeasureSpec.EXACTLY);
+        playerView.measure(childW, childH);
+        photoView.measure(childW, childH);
         setMeasuredDimension(width, height);
         updateCropViewRect();
     }
@@ -234,6 +311,7 @@ public class CropPreviewView extends ViewGroup {
         int right = Math.round(videoRect.right);
         int bottom = Math.round(videoRect.bottom);
         playerView.layout(left, top, right, bottom);
+        photoView.layout(left, top, right, bottom);
         updateCropViewRect();
     }
 
@@ -275,6 +353,9 @@ public class CropPreviewView extends ViewGroup {
             case MotionEvent.ACTION_DOWN:
                 lastX = ev.getX();
                 lastY = ev.getY();
+                touchDownX = lastX;
+                touchDownY = lastY;
+                touchMoved = false;
                 pinching = false;
                 if (listener != null) {
                     listener.onInteractionStart();
@@ -287,6 +368,7 @@ public class CropPreviewView extends ViewGroup {
             case MotionEvent.ACTION_POINTER_DOWN:
                 if (ev.getPointerCount() >= 2) {
                     pinching = true;
+                    touchMoved = true;
                     pinchStartSpan = Math.max(1f, span(ev));
                     pinchStartZoom = zoom;
                     if (listener != null) {
@@ -315,6 +397,9 @@ public class CropPreviewView extends ViewGroup {
                     pinching = false;
                     float x = ev.getX();
                     float y = ev.getY();
+                    if (Math.hypot(x - touchDownX, y - touchDownY) > 7f * getResources().getDisplayMetrics().density) {
+                        touchMoved = true;
+                    }
                     panByDrag(x - lastX, y - lastY);
                     lastX = x;
                     lastY = y;
@@ -331,10 +416,17 @@ public class CropPreviewView extends ViewGroup {
                 return true;
 
             case MotionEvent.ACTION_UP:
-                if (!pinching && Math.abs(ev.getX() - lastX) < 1f) {
-                    performClick();
-                    if (listener != null) {
-                        listener.onPreviewTapped();
+                if (!pinching && !touchMoved) {
+                    int markIndex = hitWatermark(ev.getX(), ev.getY());
+                    if (markIndex >= 0) {
+                        if (listener != null) {
+                            listener.onWatermarkTapped(markIndex);
+                        }
+                    } else {
+                        performClick();
+                        if (listener != null) {
+                            listener.onPreviewTapped();
+                        }
                     }
                 }
                 pinching = false;
@@ -480,6 +572,74 @@ public class CropPreviewView extends ViewGroup {
             p.setStrokeWidth(pass == 0 ? bracketShadow : bracketStroke);
             drawBrackets(canvas, cl, ct, cr, cb, len, p);
         }
+        drawWatermarks(canvas);
+    }
+
+    /** Draws suspected watermark boxes: amber while inside the crop frame, lime when cut out. */
+    private void drawWatermarks(Canvas canvas) {
+        if (watermarks.isEmpty() || videoRect.width() <= 1f) {
+            return;
+        }
+        float d = getResources().getDisplayMetrics().density;
+        float viewW = getWidth();
+        float corner = 4f * d;
+        for (int i = 0; i < watermarks.size(); i++) {
+            WatermarkMark mark = watermarks.get(i);
+            if (!mark.enabled || !mark.visibleAt(playbackMs)) {
+                continue;
+            }
+            float l = videoRect.left + mark.left * videoRect.width();
+            float t = videoRect.top + mark.top * videoRect.height();
+            float r = videoRect.left + mark.right * videoRect.width();
+            float b = videoRect.top + mark.bottom * videoRect.height();
+            RectF box = new RectF(l, t, r, b);
+            boolean inFrame = RectF.intersects(box, cropViewRect);
+            Paint fill = inFrame ? markFillWarnPaint : markFillOkPaint;
+            Paint stroke = inFrame ? markStrokeWarnPaint : markStrokeOkPaint;
+            Paint tag = inFrame ? markTagWarnPaint : markTagOkPaint;
+            stroke.setStrokeWidth((i == selectedWatermark ? 2.8f : 1.7f) * d);
+            canvas.drawRoundRect(box, corner, corner, fill);
+            canvas.drawRoundRect(box, corner, corner, stroke);
+
+            String label = inFrame ? "ЗНАК" : "ВНЕ КАДРА";
+            float textW = markTextPaint.measureText(label);
+            float tagH = 15f * d;
+            float tagW = textW + 12f * d;
+            float tagX = Math.max(2f * d, Math.min(l, viewW - tagW - 2f * d));
+            float tagY = t - tagH - 2f * d;
+            if (tagY < 2f * d) {
+                tagY = Math.min(getHeight() - tagH - 2f * d, t + 2f * d);
+            }
+            RectF tagRect = new RectF(tagX, tagY, tagX + tagW, tagY + tagH);
+            canvas.drawRoundRect(tagRect, 4f * d, 4f * d, tag);
+            float baseline = tagY + tagH / 2f - (markTextPaint.descent() + markTextPaint.ascent()) / 2f;
+            canvas.drawText(label, tagX + 6f * d, baseline, markTextPaint);
+        }
+    }
+
+    /** Index of the active mark under the finger, or -1. Picks the smallest box. */
+    private int hitWatermark(float x, float y) {
+        int best = -1;
+        float bestArea = Float.MAX_VALUE;
+        float slop = 10f * getResources().getDisplayMetrics().density;
+        for (int i = 0; i < watermarks.size(); i++) {
+            WatermarkMark mark = watermarks.get(i);
+            if (!mark.enabled || !mark.visibleAt(playbackMs)) {
+                continue;
+            }
+            float l = videoRect.left + mark.left * videoRect.width() - slop;
+            float t = videoRect.top + mark.top * videoRect.height() - slop;
+            float r = videoRect.left + mark.right * videoRect.width() + slop;
+            float b = videoRect.top + mark.bottom * videoRect.height() + slop;
+            if (x >= l && x <= r && y >= t && y <= b) {
+                float area = (r - l) * (b - t);
+                if (area < bestArea) {
+                    bestArea = area;
+                    best = i;
+                }
+            }
+        }
+        return best;
     }
 
     private void drawError(Canvas canvas) {

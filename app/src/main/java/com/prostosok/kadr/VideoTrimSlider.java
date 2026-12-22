@@ -11,6 +11,8 @@ import android.util.AttributeSet;
 import android.view.MotionEvent;
 import android.view.View;
 import androidx.annotation.Nullable;
+import java.util.Collections;
+import java.util.List;
 
 /**
  * Two-handle timeline trimmer with a filmstrip.
@@ -50,6 +52,8 @@ public class VideoTrimSlider extends View {
     private final Paint gripPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint framePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint timePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint markVeilPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint markBarPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     private long durationMs;
     private long startMs;
@@ -60,6 +64,7 @@ public class VideoTrimSlider extends View {
     private Listener listener;
     @Nullable
     private Strip strip;
+    private List<WatermarkMark> watermarks = Collections.emptyList();
 
     private int dragMode = MODE_RESIZE_START;
     private float panAnchorX;
@@ -86,7 +91,17 @@ public class VideoTrimSlider extends View {
         timePaint.setColor(Color.argb(235, 255, 255, 255));
         timePaint.setTextSize(10f * density);
         timePaint.setShadowLayer(3f * density, 0f, 1f, Color.argb(170, 0, 0, 0));
+        markVeilPaint.setStyle(Paint.Style.FILL);
+        markVeilPaint.setColor(Color.argb(34, 255, 180, 84));
+        markBarPaint.setStyle(Paint.Style.FILL);
+        markBarPaint.setColor(Color.argb(242, 255, 180, 84));
         setWillNotDraw(false);
+    }
+
+    /** Marks time ranges where a suspected watermark is visible, so they show up on the strip. */
+    public void setWatermarks(List<WatermarkMark> marks) {
+        this.watermarks = marks == null ? Collections.emptyList() : marks;
+        invalidate();
     }
 
     public void setListener(@Nullable Listener listener) {
@@ -203,9 +218,41 @@ public class VideoTrimSlider extends View {
         canvas.drawRect(left, 0f, sx, h, dimPaint);
         canvas.drawRect(ex, 0f, left + railW, h, dimPaint);
         canvas.drawRect(sx, 1f, ex, h - 1f, rangePaint);
+        drawWatermarkBands(canvas, left, railW, h);
         drawHandle(canvas, sx, h);
         drawHandle(canvas, ex, h);
         drawTimeLabels(canvas, sx, ex, w, h);
+    }
+
+    /** Amber veil plus a solid top bar over every time range that holds a suspected mark. */
+    private void drawWatermarkBands(Canvas canvas, float railLeft, float railWidth, float h) {
+        if (watermarks.isEmpty() || durationMs <= 0L) {
+            return;
+        }
+        float railRight = railLeft + railWidth;
+        float radius = 2.5f * density;
+        for (WatermarkMark mark : watermarks) {
+            if (!mark.enabled) {
+                continue;
+            }
+            long start = Math.max(0L, Math.min(mark.startMs, durationMs));
+            long end = Math.max(0L, Math.min(mark.endMs, durationMs));
+            float x1 = positionToX(start);
+            float x2 = positionToX(end);
+            if (x2 - x1 < 3f * density) {
+                float mid = (x1 + x2) / 2f;
+                x1 = mid - 1.5f * density;
+                x2 = mid + 1.5f * density;
+            }
+            x1 = Math.max(railLeft, x1);
+            x2 = Math.min(railRight, x2);
+            if (x2 <= x1) {
+                continue;
+            }
+            canvas.drawRect(x1, 0f, x2, h, markVeilPaint);
+            RectF bar = new RectF(x1, 1.5f * density, x2, 6.5f * density);
+            canvas.drawRoundRect(bar, radius, radius, markBarPaint);
+        }
     }
 
     private void drawHandle(Canvas canvas, float x, float h) {

@@ -2,6 +2,8 @@ package com.prostosok.kadr;
 
 import android.graphics.Bitmap;
 import android.net.Uri;
+import java.util.ArrayList;
+import java.util.List;
 
 /** One source video in the render queue with its own framing. */
 public final class VideoItem {
@@ -20,6 +22,11 @@ public final class VideoItem {
     /** Trim window in milliseconds; {@link CropMath#USE_FULL_DURATION} keeps the whole video. */
     public long trimStartMs = CropMath.USE_FULL_DURATION;
     public long trimEndMs = CropMath.USE_FULL_DURATION;
+    /** Suspected watermarks, logos and pop-up links found by the scanner. */
+    public final List<WatermarkMark> watermarks = new ArrayList<>();
+    public boolean watermarksScanned;
+    /** True for a still photo that is opened only for watermark scanning. */
+    public boolean isPhoto;
 
     public boolean hasTrim() {
         return trimStartMs > 0 || trimEndMs > 0;

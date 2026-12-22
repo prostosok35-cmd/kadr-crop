@@ -165,6 +165,70 @@ public final class CropMath {
         return new long[] {start, Math.max(end, Math.min(duration, start + 1L))};
     }
 
+    /**
+     * Finds the smallest zoom and pan that keeps every enabled mark outside the crop frame.
+     *
+     * <p>The search tries zoom levels from {@link #MIN_ZOOM} up and a grid of pan positions.
+     * It returns {@code {zoom, panX, panY}} or {@code null} when the marks cannot be cropped away
+     * (for example, a mark right in the middle of a wide shot).
+     */
+    public static float[] findCropExcluding(int srcW, int srcH, float ratio,
+                                            java.util.List<WatermarkMark> marks, float marginNdc) {
+        java.util.List<WatermarkMark> active = new java.util.ArrayList<>();
+        if (marks != null) {
+            for (WatermarkMark mark : marks) {
+                if (mark.enabled) {
+                    active.add(mark);
+                }
+            }
+        }
+        if (active.isEmpty()) {
+            return null;
+        }
+        final int zoomSteps = 40;
+        final int panSteps = 20;
+        for (int zi = 0; zi <= zoomSteps; zi++) {
+            float zoom = MIN_ZOOM + (MAX_ZOOM - MIN_ZOOM) * zi / zoomSteps;
+            float bestScore = Float.MAX_VALUE;
+            float[] best = null;
+            for (int xi = -panSteps; xi <= panSteps; xi++) {
+                float panX = xi / (float) panSteps;
+                for (int yi = -panSteps; yi <= panSteps; yi++) {
+                    float panY = yi / (float) panSteps;
+                    CropRect rect = cropRect(srcW, srcH, ratio, zoom, panX, panY);
+                    if (!excludesAll(rect, active, marginNdc)) {
+                        continue;
+                    }
+                    float score = (Math.abs(panX) + Math.abs(panY)) * 0.001f;
+                    if (score < bestScore) {
+                        bestScore = score;
+                        best = new float[] {zoom, panX, panY};
+                    }
+                }
+            }
+            if (best != null) {
+                return best;
+            }
+        }
+        return null;
+    }
+
+    private static boolean excludesAll(CropRect rect, java.util.List<WatermarkMark> marks,
+                                       float marginNdc) {
+        for (WatermarkMark mark : marks) {
+            float ml = mark.left * 2f - 1f - marginNdc;
+            float mr = mark.right * 2f - 1f + marginNdc;
+            float mt = 1f - 2f * mark.top + marginNdc;
+            float mb = 1f - 2f * mark.bottom - marginNdc;
+            boolean separated = mr <= rect.left || ml >= rect.right
+                    || mt <= rect.bottom || mb >= rect.top;
+            if (!separated) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     public static float clamp(float value, float min, float max) {
         return Math.max(min, Math.min(max, value));
     }

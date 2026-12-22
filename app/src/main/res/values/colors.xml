@@ -12,4 +12,5 @@
     <color name="accent">#D9FF57</color>
     <color name="accent_ink">#101408</color>
     <color name="danger">#FF7165</color>
+    <color name="warning">#FFB454</color>
 </resources>

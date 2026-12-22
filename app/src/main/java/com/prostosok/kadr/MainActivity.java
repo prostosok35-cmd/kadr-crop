@@ -8,6 +8,7 @@ import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.ImageDecoder;
 import android.graphics.Matrix;
 import android.graphics.Typeface;
 import android.media.MediaMetadataRetriever;
@@ -70,6 +71,8 @@ public class MainActivity extends ComponentActivity {
     private static final int TRIM_STRIP_MAX_FRAMES = 24;
     private static final int TRIM_STRIP_FRAME_WIDTH = 96;
     private static final int TRIM_STRIP_FRAME_HEIGHT = 54;
+    /** Longest side of a photo loaded for the scanner; bigger photos are scaled down in memory. */
+    private static final int PHOTO_MAX_SIDE = 2048;
 
     private static final class RatioChip {
         final CropMath.Ratio ratio;
@@ -105,6 +108,28 @@ public class MainActivity extends ComponentActivity {
         }
     }
 
+    private static final class PreparedPhoto {
+        final VideoItem item;
+        final Bitmap bitmap;
+        final String name;
+        final String error;
+
+        private PreparedPhoto(VideoItem item, Bitmap bitmap, String name, String error) {
+            this.item = item;
+            this.bitmap = bitmap;
+            this.name = name;
+            this.error = error;
+        }
+
+        static PreparedPhoto success(VideoItem item, Bitmap bitmap) {
+            return new PreparedPhoto(item, bitmap, item.displayName, null);
+        }
+
+        static PreparedPhoto failure(String name, String error) {
+            return new PreparedPhoto(null, null, name, error);
+        }
+    }
+
     private final List<VideoItem> items = new ArrayList<>();
     private final List<Uri> savedUris = new ArrayList<>();
     private final List<String> failedLines = new ArrayList<>();
@@ -127,6 +152,7 @@ public class MainActivity extends ComponentActivity {
     private TextView emptyTitle;
     private TextView emptySubtitle;
     private TextView emptyAddButton;
+    private TextView emptyPhotoButton;
     private TextView addButton;
     private TextView queueCount;
     private TextView summaryText;
@@ -150,6 +176,7 @@ public class MainActivity extends ComponentActivity {
     private BatchRenderer renderer;
     private ExecutorService mediaExecutor;
     private ActivityResultLauncher<String[]> pickVideos;
+    private ActivityResultLauncher<String> pickPhoto;
 
     @Nullable
     private VideoItem selected;
@@ -163,6 +190,66 @@ public class MainActivity extends ComponentActivity {
     private int trimStripGeneration;
     private VideoScrubber scrubber;
     private boolean resumeAfterScrub;
+    /** Latest position the finger asks for while dragging the scrubber. */
+    private long scrubTargetMs = -1L;
+    /** True between a scrub seek and the moment the player is ready to show its frame. */
+    private boolean scrubSeekInFlight;
+    private boolean scrubDragging;
+    private static final long SCRUB_POLL_MS = 30L;
+
+    private TextView scanButton;
+    private TextView photoButton;
+    private View sizeRow;
+    private View timeRow;
+    private View trimSliderBox;
+    private TextView trimHint;
+    /** Photo opened for scanning only; not part of the video render queue. */
+    @Nullable
+    private Bitmap photoBitmap;
+    @Nullable
+    private VideoItem photoItem;
+    @Nullable
+    private VideoItem videoBeforePhoto;
+    private LinearLayout watermarkList;
+    private TextView applyMarksButton;
+    private TextView watermarkHint;
+    private ExecutorService scanExecutor;
+    private int scanGeneration;
+    private boolean watermarkScanning;
+    private int selectedWatermark = -1;
+    @Nullable
+    private VideoItem scanningItem;
+    @Nullable
+    private VideoItem pendingScanItem;
+    private String watermarkUiSignature = "";
+
+    /**
+     * Shows frames under the finger while the scrubber is dragged. One seek is in flight at a
+     * time: a new seek starts only after the player has shown the previous frame, so the decoder
+     * never cancels a frame halfway and the preview keeps moving instead of freezing.
+     */
+    private final Runnable scrubFrameTicker = new Runnable() {
+        @Override
+        public void run() {
+            if (player == null || selected == null || !scrubDragging) {
+                return;
+            }
+            if (scrubSeekInFlight) {
+                if (player.getPlaybackState() != Player.STATE_READY) {
+                    mainHandler.postDelayed(this, SCRUB_POLL_MS);
+                    return;
+                }
+                scrubSeekInFlight = false;
+            }
+            if (scrubTargetMs >= 0L) {
+                long target = Math.max(0L, Math.min(scrubTargetMs, selected.durationMs));
+                scrubTargetMs = -1L;
+                scrubSeekInFlight = true;
+                player.seekTo(target);
+                mainHandler.postDelayed(this, SCRUB_POLL_MS);
+            }
+        }
+    };
 
     /** Follows playback and draws the playhead on the scrubber; loops inside the trim window. */
     private final Runnable playheadTicker = new Runnable() {
@@ -190,6 +277,8 @@ public class MainActivity extends ComponentActivity {
 
         pickVideos = registerForActivityResult(
                 new ActivityResultContracts.OpenMultipleDocuments(), this::onVideosPicked);
+        pickPhoto = registerForActivityResult(
+                new ActivityResultContracts.GetContent(), this::onPhotoPicked);
 
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         int[] savedSize = CropMath.parseCustomSize(prefs.getString(KEY_CUSTOM_SIZE, null));
@@ -250,9 +339,15 @@ public class MainActivity extends ComponentActivity {
             public void onPreviewTapped() {
                 togglePlayback();
             }
+
+            @Override
+            public void onWatermarkTapped(int index) {
+                selectWatermark(index);
+            }
         });
 
         mediaExecutor = Executors.newSingleThreadExecutor();
+        scanExecutor = Executors.newSingleThreadExecutor();
         renderer = new BatchRenderer(this, new BatchRenderer.Callback() {
             @Override
             public void onItemStarted(int index, int total, BatchRenderer.Job job) {
@@ -317,6 +412,8 @@ public class MainActivity extends ComponentActivity {
             public void handleOnBackPressed() {
                 if (rendering) {
                     confirmCancelRender();
+                } else if (selected != null && selected.isPhoto) {
+                    closePhotoMode();
                 } else {
                     finish();
                 }
@@ -349,6 +446,7 @@ public class MainActivity extends ComponentActivity {
         emptyTitle = findViewById(R.id.emptyTitle);
         emptySubtitle = findViewById(R.id.emptySubtitle);
         emptyAddButton = findViewById(R.id.emptyAddButton);
+        emptyPhotoButton = findViewById(R.id.emptyPhotoButton);
         emptyProgress = findViewById(R.id.emptyProgress);
         emptyArt = findViewById(R.id.emptyArt);
         addButton = findViewById(R.id.addButton);
@@ -364,6 +462,15 @@ public class MainActivity extends ComponentActivity {
         renderFile = findViewById(R.id.renderFile);
         versionText = findViewById(R.id.versionText);
         renderRing = findViewById(R.id.renderRing);
+        scanButton = findViewById(R.id.scanButton);
+        photoButton = findViewById(R.id.photoButton);
+        sizeRow = findViewById(R.id.sizeRow);
+        timeRow = findViewById(R.id.timeRow);
+        trimSliderBox = findViewById(R.id.trimSliderBox);
+        trimHint = findViewById(R.id.trimHint);
+        watermarkList = findViewById(R.id.watermarkList);
+        applyMarksButton = findViewById(R.id.applyMarksButton);
+        watermarkHint = findViewById(R.id.watermarkHint);
     }
 
     private int dp(float value) {
@@ -417,6 +524,7 @@ public class MainActivity extends ComponentActivity {
         View.OnClickListener openPicker = v -> openPicker();
         addButton.setOnClickListener(openPicker);
         emptyAddButton.setOnClickListener(openPicker);
+        emptyPhotoButton.setOnClickListener(v -> onPhotoButtonClicked());
         playButton.setOnClickListener(v -> togglePlayback());
         resetButton.setOnClickListener(v -> resetCurrentCrop());
         applyAllButton.setOnClickListener(v -> applyCropToAll());
@@ -530,14 +638,22 @@ public class MainActivity extends ComponentActivity {
                 if (scrubber != null) {
                     scrubber.setPosition(window[0]);
                 }
+                previewView.setPlaybackMs(window[0]);
                 refreshUi();
             }
         });
+        scanButton.setOnClickListener(v -> onScanButtonClicked());
+        photoButton.setOnClickListener(v -> onPhotoButtonClicked());
+        applyMarksButton.setOnClickListener(v -> applyWatermarkExclusion());
         scrubber.setListener(new VideoScrubber.Listener() {
             @Override
             public void onScrubStarted() {
                 resumeAfterScrub = player != null && player.isPlaying();
                 mainHandler.removeCallbacks(playheadTicker);
+                mainHandler.removeCallbacks(scrubFrameTicker);
+                scrubDragging = true;
+                scrubTargetMs = -1L;
+                scrubSeekInFlight = false;
                 if (player != null && player.isPlaying()) {
                     player.pause();
                 }
@@ -545,14 +661,21 @@ public class MainActivity extends ComponentActivity {
 
             @Override
             public void onScrubMoved(long positionMs) {
+                previewView.setPlaybackMs(positionMs);
                 if (player != null && selected != null) {
                     // The preview is not clipped, so any position in the full video works.
-                    player.seekTo(positionMs);
+                    scrubTargetMs = positionMs;
+                    mainHandler.removeCallbacks(scrubFrameTicker);
+                    mainHandler.post(scrubFrameTicker);
                 }
             }
 
             @Override
             public void onScrubEnded(long positionMs) {
+                scrubDragging = false;
+                scrubTargetMs = -1L;
+                scrubSeekInFlight = false;
+                mainHandler.removeCallbacks(scrubFrameTicker);
                 if (selected == null) {
                     resumeAfterScrub = false;
                     return;
@@ -568,10 +691,12 @@ public class MainActivity extends ComponentActivity {
                         player.play();
                     }
                 }
+                previewView.setPlaybackMs(target);
                 resumeAfterScrub = false;
             }
         });
         updateTrimUi();
+        updateWatermarkUi();
     }
 
     private void applySizeInput() {
@@ -718,6 +843,7 @@ public class MainActivity extends ComponentActivity {
     private void updateTrimUi() {
         syncTrimSlider();
         updateTrimInfo();
+        updateWatermarkUi();
     }
 
     private void updateTrimInfo() {
@@ -750,14 +876,19 @@ public class MainActivity extends ComponentActivity {
         boolean hasItems = !items.isEmpty();
         boolean idle = !rendering;
 
+        boolean photoActive = selected != null && selected.isPhoto;
+        boolean hasContent = hasItems || photoActive;
         queueBlock.setVisibility(hasItems ? View.VISIBLE : View.GONE);
-        controlsRow.setVisibility(hasItems && idle ? View.VISIBLE : View.GONE);
-        previewHint.setVisibility(hasItems && idle ? View.VISIBLE : View.GONE);
+        controlsRow.setVisibility(hasItems && idle && !photoActive ? View.VISIBLE : View.GONE);
+        previewHint.setVisibility(hasContent && idle ? View.VISIBLE : View.GONE);
+        previewHint.setText(photoActive
+                ? "Рамка знака · щипок — масштаб · тяните — двигать кадр"
+                : "Двигайте окно  ·  щипок — масштаб");
         renderOverlay.setVisibility(rendering ? View.VISIBLE : View.GONE);
-        previewView.setVisibility(hasItems && idle ? View.VISIBLE : View.INVISIBLE);
+        previewView.setVisibility(hasContent && idle ? View.VISIBLE : View.INVISIBLE);
 
-        emptyState.setVisibility(!hasItems && idle ? View.VISIBLE : View.GONE);
-        if (!hasItems && idle) {
+        emptyState.setVisibility(!hasContent && idle ? View.VISIBLE : View.GONE);
+        if (!hasContent && idle) {
             if (preparing) {
                 showPreparingEmptyState();
             } else {
@@ -768,10 +899,32 @@ public class MainActivity extends ComponentActivity {
         updateRatioChips();
 
         View framePanel = findViewById(R.id.framePanel);
-        framePanel.setVisibility(hasItems && idle ? View.VISIBLE : View.GONE);
+        framePanel.setVisibility(hasContent && idle ? View.VISIBLE : View.GONE);
+        int timeVisibility = photoActive ? View.GONE : View.VISIBLE;
+        if (sizeRow != null) {
+            sizeRow.setVisibility(timeVisibility);
+        }
+        if (timeRow != null) {
+            timeRow.setVisibility(timeVisibility);
+        }
+        if (trimSliderBox != null) {
+            trimSliderBox.setVisibility(timeVisibility);
+        }
+        if (trimHint != null) {
+            trimHint.setVisibility(timeVisibility);
+        }
+        if (scrubber != null) {
+            scrubber.setVisibility(timeVisibility);
+        }
+        if (photoButton != null) {
+            boolean photoClickable = !rendering && !preparing;
+            photoButton.setText(photoActive ? "✕  Закрыть фото" : "＋  Фото");
+            photoButton.setEnabled(photoClickable);
+            photoButton.setAlpha(photoClickable ? 1f : 0.4f);
+        }
         sizeInput.setEnabled(idle);
         sizeInput.setAlpha(idle ? 1f : 0.4f);
-        boolean trimActive = hasItems && idle && selected != null;
+        boolean trimActive = hasItems && idle && selected != null && !photoActive;
         if (trimSlider != null) {
             trimSlider.setGestureEnabled(trimActive);
         }
@@ -779,6 +932,7 @@ public class MainActivity extends ComponentActivity {
             scrubber.setGestureEnabled(trimActive);
         }
         updateTrimInfo();
+        updateWatermarkUi();
 
         queueCount.setText(String.valueOf(items.size()));
         boolean canAdd = !rendering && !preparing;
@@ -786,8 +940,10 @@ public class MainActivity extends ComponentActivity {
         addButton.setAlpha(canAdd ? 1f : 0.4f);
         emptyAddButton.setEnabled(canAdd);
         emptyAddButton.setAlpha(canAdd ? 1f : 0.4f);
+        emptyPhotoButton.setEnabled(canAdd);
+        emptyPhotoButton.setAlpha(canAdd ? 1f : 0.4f);
 
-        boolean controlsEnabled = hasItems && idle && selected != null;
+        boolean controlsEnabled = hasItems && idle && selected != null && !photoActive;
         playButton.setEnabled(controlsEnabled);
         resetButton.setEnabled(controlsEnabled);
         applyAllButton.setEnabled(controlsEnabled && items.size() > 1);
@@ -810,6 +966,13 @@ public class MainActivity extends ComponentActivity {
             renderButton.setText("Подготовка видео…");
             renderButton.setAlpha(0.55f);
             summaryText.setText("Подготовка видео · " + preparingDone + " из " + Math.max(1, preparingTotal));
+        } else if (photoActive) {
+            renderButton.setEnabled(false);
+            renderButton.setBackgroundResource(R.drawable.bg_primary_button);
+            renderButton.setTextColor(getColor(R.color.accent_ink));
+            renderButton.setText("Рендер только для видео");
+            renderButton.setAlpha(0.42f);
+            summaryText.setText("Фото · проверка водяных знаков");
         } else if (hasItems) {
             renderButton.setEnabled(true);
             renderButton.setBackgroundResource(R.drawable.bg_primary_button);
@@ -848,6 +1011,9 @@ public class MainActivity extends ComponentActivity {
         emptyAddButton.setVisibility(View.VISIBLE);
         emptyAddButton.setEnabled(!rendering && !preparing);
         emptyAddButton.setAlpha(!rendering && !preparing ? 1f : 0.4f);
+        emptyPhotoButton.setVisibility(View.VISIBLE);
+        emptyPhotoButton.setEnabled(!rendering && !preparing);
+        emptyPhotoButton.setAlpha(!rendering && !preparing ? 1f : 0.4f);
     }
 
     private void showPreparingEmptyState() {
@@ -856,6 +1022,7 @@ public class MainActivity extends ComponentActivity {
         emptySubtitle.setText(preparingDone + " из " + Math.max(1, preparingTotal));
         emptyProgress.setVisibility(View.VISIBLE);
         emptyAddButton.setVisibility(View.GONE);
+        emptyPhotoButton.setVisibility(View.GONE);
     }
 
     private void updateCropUi() {
@@ -864,6 +1031,160 @@ public class MainActivity extends ComponentActivity {
             return;
         }
         zoomBadge.setText(String.format(Locale.US, "%.1f×", selected.zoom));
+        if (!selected.watermarks.isEmpty()) {
+            updateWatermarkUi();
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Photo mode for the watermark scanner
+    // ---------------------------------------------------------------------------------------------
+
+    private void onPhotoButtonClicked() {
+        if (rendering || preparing) {
+            return;
+        }
+        if (selected != null && selected.isPhoto) {
+            closePhotoMode();
+            return;
+        }
+        pickPhoto.launch("image/*");
+    }
+
+    private void onPhotoPicked(@Nullable Uri uri) {
+        if (uri == null || rendering || preparing || isFinishing() || isDestroyed()) {
+            return;
+        }
+        mediaExecutor.execute(() -> {
+            PreparedPhoto prepared = loadPhoto(uri);
+            mainHandler.post(() -> onPhotoPrepared(prepared));
+        });
+    }
+
+    /** Decodes one photo to a preview-sized bitmap and builds a photo item for the scanner. */
+    private PreparedPhoto loadPhoto(Uri uri) {
+        String displayName = null;
+        Bitmap bitmap = null;
+        try {
+            displayName = queryDisplayName(uri);
+            ImageDecoder.Source source = ImageDecoder.createSource(getContentResolver(), uri);
+            bitmap = ImageDecoder.decodeBitmap(source, (decoder, info, s) -> {
+                decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                int iw = info.getSize().getWidth();
+                int ih = info.getSize().getHeight();
+                int max = Math.max(iw, ih);
+                if (max > PHOTO_MAX_SIDE) {
+                    float k = PHOTO_MAX_SIDE / (float) max;
+                    decoder.setTargetSize(Math.max(1, Math.round(iw * k)),
+                            Math.max(1, Math.round(ih * k)));
+                }
+            });
+            if (bitmap == null || bitmap.getWidth() <= 0 || bitmap.getHeight() <= 0) {
+                return PreparedPhoto.failure(displayName, "не удалось открыть картинку");
+            }
+            int width = bitmap.getWidth();
+            int height = bitmap.getHeight();
+            float tf = Math.min(1f, 360f / Math.max(width, height));
+            Bitmap thumb;
+            if (tf >= 1f) {
+                thumb = bitmap.copy(Bitmap.Config.ARGB_8888, true);
+            } else {
+                thumb = Bitmap.createScaledBitmap(bitmap,
+                        Math.max(1, Math.round(width * tf)),
+                        Math.max(1, Math.round(height * tf)), true);
+            }
+            String title = stripExtension(displayName);
+            VideoItem item = new VideoItem(uri, displayName, title, width, height, 0, 0, thumb);
+            item.isPhoto = true;
+            return PreparedPhoto.success(item, bitmap);
+        } catch (Exception e) {
+            if (bitmap != null && !bitmap.isRecycled()) {
+                bitmap.recycle();
+            }
+            return PreparedPhoto.failure(displayName, "файл повреждён или недоступен");
+        }
+    }
+
+    private void onPhotoPrepared(PreparedPhoto prepared) {
+        if (isFinishing() || isDestroyed()) {
+            recyclePhoto(prepared);
+            return;
+        }
+        if (rendering || preparing) {
+            recyclePhoto(prepared);
+            return;
+        }
+        if (prepared.item == null) {
+            String name = prepared.name != null ? prepared.name : "фото";
+            Toast.makeText(this, "Не удалось открыть «" + name + "»: " + prepared.error,
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (selected != null && !selected.isPhoto) {
+            videoBeforePhoto = selected;
+        }
+        VideoItem oldPhoto = photoItem;
+        if (oldPhoto != null && oldPhoto != prepared.item && oldPhoto.thumbnail != null
+                && !oldPhoto.thumbnail.isRecycled()) {
+            oldPhoto.thumbnail.recycle();
+        }
+        photoItem = prepared.item;
+        Bitmap oldPhotoBitmap = photoBitmap;
+        photoBitmap = prepared.bitmap;
+        selected = photoItem;
+        selectedWatermark = -1;
+        reloadPreview();
+        // The stage now shows the new photo, so the previous bitmap can be freed.
+        if (oldPhotoBitmap != null && oldPhotoBitmap != prepared.bitmap
+                && !oldPhotoBitmap.isRecycled()) {
+            oldPhotoBitmap.recycle();
+        }
+        updateTrimUi();
+        rebuildClipCards(false);
+        refreshUi();
+    }
+
+    private static void recyclePhoto(PreparedPhoto prepared) {
+        if (prepared.bitmap != null && !prepared.bitmap.isRecycled()) {
+            prepared.bitmap.recycle();
+        }
+        if (prepared.item != null && prepared.item.thumbnail != null
+                && !prepared.item.thumbnail.isRecycled()) {
+            prepared.item.thumbnail.recycle();
+        }
+    }
+
+    /** Replaces the preview bitmap of the photo; the old one is recycled after the stage drops it. */
+    private void setPhotoBitmap(@Nullable Bitmap bitmap) {
+        if (photoBitmap != null && photoBitmap != bitmap && !photoBitmap.isRecycled()) {
+            photoBitmap.recycle();
+        }
+        photoBitmap = bitmap;
+    }
+
+    private void closePhotoMode() {
+        if (selected == null || !selected.isPhoto) {
+            return;
+        }
+        VideoItem restore = videoBeforePhoto;
+        videoBeforePhoto = null;
+        if (restore == null || !items.contains(restore)) {
+            restore = items.isEmpty() ? null : items.get(0);
+        }
+        selected = restore;
+        if (selected == null) {
+            releasePlayer();
+            previewView.setPhoto(null);
+            setPhotoBitmap(null);
+            previewView.setClip(null);
+            selectedWatermark = -1;
+            updateWatermarkUi();
+        } else {
+            reloadPreview();
+        }
+        updateTrimUi();
+        rebuildClipCards(false);
+        refreshUi();
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -1225,6 +1546,7 @@ public class MainActivity extends ComponentActivity {
             return;
         }
         selected = item;
+        videoBeforePhoto = null;
         if (player != null) {
             player.pause();
             player.clearMediaItems();
@@ -1274,17 +1596,44 @@ public class MainActivity extends ComponentActivity {
 
     private void reloadPreview() {
         if (selected == null) {
+            previewView.setPhoto(null);
+            setPhotoBitmap(null);
             previewView.setClip(null);
+            selectedWatermark = -1;
+            updateWatermarkUi();
             updateCropUi();
             return;
         }
+        if (selected.isPhoto) {
+            releasePlayer();
+            previewView.setPhoto(photoBitmap);
+            previewView.setClip(selected);
+            previewView.setPlaybackMs(0L);
+            selectedWatermark = -1;
+            updateWatermarkUi();
+            if (!selected.watermarksScanned && !rendering) {
+                requestWatermarkScan(selected);
+            }
+            updateCropUi();
+            updatePlayUi(false);
+            return;
+        }
+        previewView.setPhoto(null);
+        setPhotoBitmap(null);
         createPlayer();
         previewView.setClip(selected);
         player.setMediaItem(buildPreviewMediaItem(selected));
         player.prepare();
+        long[] window = selected.effectiveTrim();
         if (scrubber != null) {
             scrubber.setDuration(selected.durationMs);
-            scrubber.setPosition(selected.effectiveTrim()[0]);
+            scrubber.setPosition(window[0]);
+        }
+        selectedWatermark = -1;
+        previewView.setPlaybackMs(window[0]);
+        updateWatermarkUi();
+        if (!selected.watermarksScanned && !rendering) {
+            requestWatermarkScan(selected);
         }
         updateCropUi();
         updatePlayUi(false);
@@ -1300,7 +1649,7 @@ public class MainActivity extends ComponentActivity {
 
     /** Moves the playhead to the current player position and loops playback inside the trim window. */
     private void syncScrubberFromPlayer() {
-        if (scrubber == null || player == null || selected == null) {
+        if (scrubber == null || player == null || selected == null || selected.isPhoto) {
             return;
         }
         long[] window = selected.effectiveTrim();
@@ -1309,7 +1658,9 @@ public class MainActivity extends ComponentActivity {
             player.seekTo(window[0]);
             pos = window[0];
         }
-        scrubber.setPosition(Math.max(0L, Math.min(pos, selected.durationMs)));
+        long shown = Math.max(0L, Math.min(pos, selected.durationMs));
+        scrubber.setPosition(shown);
+        previewView.setPlaybackMs(shown);
     }
 
     private void createPlayer() {
@@ -1349,6 +1700,10 @@ public class MainActivity extends ComponentActivity {
 
     private void releasePlayer() {
         mainHandler.removeCallbacks(playheadTicker);
+        mainHandler.removeCallbacks(scrubFrameTicker);
+        scrubDragging = false;
+        scrubTargetMs = -1L;
+        scrubSeekInFlight = false;
         resumeAfterScrub = false;
         if (player != null) {
             previewView.setPlayer(null);
@@ -1365,7 +1720,7 @@ public class MainActivity extends ComponentActivity {
     }
 
     private void togglePlayback() {
-        if (selected == null || player == null || rendering) {
+        if (selected == null || player == null || rendering || selected.isPhoto) {
             return;
         }
         if (player.isPlaying()) {
@@ -1394,10 +1749,305 @@ public class MainActivity extends ComponentActivity {
         if (scrubber != null) {
             scrubber.setPosition(0L);
         }
+        previewView.setPlaybackMs(0L);
         previewView.setCropParams(1f, 0f, 0f);
         updateTrimUi();
         updateCropUi();
         refreshUi();
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Watermark and link scanner
+    // ---------------------------------------------------------------------------------------------
+
+    private void onScanButtonClicked() {
+        if (selected == null || rendering || preparing) {
+            return;
+        }
+        selected.watermarksScanned = false;
+        selected.watermarks.clear();
+        selectedWatermark = -1;
+        requestWatermarkScan(selected);
+        updateWatermarkUi();
+    }
+
+    /** Runs the scanner on a background thread; one scan at a time, the latest request wins. */
+    private void requestWatermarkScan(VideoItem item) {
+        if (item == null || rendering || scanExecutor == null) {
+            return;
+        }
+        if (watermarkScanning) {
+            if (scanningItem != item) {
+                pendingScanItem = item;
+            }
+            return;
+        }
+        watermarkScanning = true;
+        scanningItem = item;
+        final int generation = ++scanGeneration;
+        updateWatermarkUi();
+        scanExecutor.execute(() -> {
+            List<WatermarkMark> found;
+            try {
+                if (item.isPhoto) {
+                    found = WatermarkScanner.scanPhoto(photoBitmap);
+                } else {
+                    found = WatermarkScanner.scan(this, item);
+                }
+            } catch (Throwable error) {
+                found = new ArrayList<>();
+            }
+            final List<WatermarkMark> result = found;
+            mainHandler.post(() -> {
+                if (generation != scanGeneration || isFinishing() || isDestroyed()) {
+                    return;
+                }
+                item.watermarks.clear();
+                item.watermarks.addAll(result);
+                item.watermarksScanned = true;
+                watermarkScanning = false;
+                scanningItem = null;
+                if (selected == item) {
+                    selectedWatermark = -1;
+                    updateWatermarkUi();
+                }
+                VideoItem next = pendingScanItem;
+                pendingScanItem = null;
+                if (next != null && !next.watermarksScanned && !rendering) {
+                    requestWatermarkScan(next);
+                }
+            });
+        });
+    }
+
+    private boolean markInsideCrop(WatermarkMark mark) {
+        if (selected == null || selected.width <= 0 || selected.height <= 0) {
+            return true;
+        }
+        CropMath.CropRect crop = CropMath.cropRect(
+                selected.width, selected.height, ratio.value, selected.zoom, selected.panX, selected.panY);
+        float ml = mark.left * 2f - 1f;
+        float mr = mark.right * 2f - 1f;
+        float mt = 1f - 2f * mark.top;
+        float mb = 1f - 2f * mark.bottom;
+        return mr > crop.left && ml < crop.right && mt > crop.bottom && mb < crop.top;
+    }
+
+    private void selectWatermark(int index) {
+        if (selected == null || index < 0 || index >= selected.watermarks.size()) {
+            return;
+        }
+        selectedWatermark = index;
+        WatermarkMark mark = selected.watermarks.get(index);
+        if (!mark.enabled) {
+            updateWatermarkUi();
+            return;
+        }
+        if (selected.isPhoto) {
+            updateWatermarkUi();
+            return;
+        }
+        if (player != null && player.isPlaying()) {
+            player.pause();
+        }
+        long target = mark.kind == WatermarkMark.KIND_APPEARING
+                ? (mark.startMs + mark.endMs) / 2L : mark.startMs;
+        target = Math.max(0L, Math.min(selected.durationMs - 1L, target));
+        if (player != null) {
+            player.seekTo(target);
+        }
+        if (scrubber != null) {
+            scrubber.setPosition(target);
+        }
+        previewView.setPlaybackMs(target);
+        updateWatermarkUi();
+    }
+
+    private void toggleWatermark(int index) {
+        if (selected == null || index < 0 || index >= selected.watermarks.size()) {
+            return;
+        }
+        WatermarkMark mark = selected.watermarks.get(index);
+        mark.enabled = !mark.enabled;
+        if (!mark.enabled && selectedWatermark == index) {
+            selectedWatermark = -1;
+        }
+        updateWatermarkUi();
+    }
+
+    private void applyWatermarkExclusion() {
+        if (selected == null || rendering) {
+            return;
+        }
+        int enabled = 0;
+        for (WatermarkMark mark : selected.watermarks) {
+            if (mark.enabled) {
+                enabled++;
+            }
+        }
+        if (enabled == 0) {
+            Toast.makeText(this, "Все знаки скрыты — исключать нечего", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (player != null && player.isPlaying()) {
+            player.pause();
+        }
+        float[] found = CropMath.findCropExcluding(selected.width, selected.height, ratio.value,
+                selected.watermarks, 0.025f);
+        if (found == null) {
+            Toast.makeText(this, "Обрезкой не убрать: знак слишком близко к середине. Поправьте кадр вручную",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        selected.zoom = found[0];
+        selected.panX = found[1];
+        selected.panY = found[2];
+        previewView.setCropParams(selected.zoom, selected.panX, selected.panY);
+        updateCropUi();
+        Toast.makeText(this, "Кадр подобран — знаки вне кадра. Поправьте пальцем, если нужно",
+                Toast.LENGTH_SHORT).show();
+    }
+
+    /** Refreshes buttons, hint, preview boxes, strip markers and the mark list. */
+    private void updateWatermarkUi() {
+        if (scanButton == null || watermarkList == null || previewView == null || trimSlider == null) {
+            return;
+        }
+        List<WatermarkMark> marks = selected != null
+                ? selected.watermarks : java.util.Collections.<WatermarkMark>emptyList();
+        previewView.setWatermarks(marks, selectedWatermark);
+        trimSlider.setWatermarks(marks);
+
+        boolean hasSelection = selected != null && !rendering;
+        boolean scanningHere = watermarkScanning && scanningItem == selected;
+        boolean anyEnabled = false;
+        for (WatermarkMark mark : marks) {
+            if (mark.enabled) {
+                anyEnabled = true;
+                break;
+            }
+        }
+
+        if (!hasSelection) {
+            scanButton.setText("○  Найти знаки");
+            scanButton.setEnabled(false);
+            scanButton.setAlpha(0.4f);
+        } else if (scanningHere) {
+            scanButton.setText("Ищу…");
+            scanButton.setEnabled(false);
+            scanButton.setAlpha(0.55f);
+        } else if (selected.watermarksScanned || watermarkScanning) {
+            scanButton.setText("↻  Повторить");
+            scanButton.setEnabled(!watermarkScanning);
+            scanButton.setAlpha(watermarkScanning ? 0.4f : 1f);
+        } else {
+            scanButton.setText("○  Найти знаки");
+            scanButton.setEnabled(true);
+            scanButton.setAlpha(1f);
+        }
+
+        applyMarksButton.setVisibility(hasSelection && anyEnabled ? View.VISIBLE : View.GONE);
+        applyMarksButton.setAlpha(hasSelection && idleForMarks() ? 1f : 0.45f);
+        applyMarksButton.setEnabled(hasSelection && idleForMarks());
+
+        boolean photo = selected != null && selected.isPhoto;
+        if (!hasSelection) {
+            watermarkHint.setVisibility(View.GONE);
+        } else if (scanningHere) {
+            watermarkHint.setVisibility(View.VISIBLE);
+            watermarkHint.setText(photo
+                    ? "Ищу водяные знаки на фото…"
+                    : "Ищу водяные знаки, ссылки и всплывающие плашки по всему кадру…");
+        } else if (!selected.watermarksScanned) {
+            watermarkHint.setVisibility(watermarkScanning ? View.VISIBLE : View.GONE);
+            watermarkHint.setText("Ждёт своей очереди на проверку…");
+        } else if (marks.isEmpty()) {
+            watermarkHint.setVisibility(View.VISIBLE);
+            watermarkHint.setText(photo
+                    ? "Похоже, на фото знаков ничего не нашлось."
+                    : "Похоже на водяные знаки, ссылки или плашки ничего не нашлось.");
+        } else {
+            watermarkHint.setVisibility(View.VISIBLE);
+            watermarkHint.setText(photo
+                    ? "Возможно, это знаки на фото. Нажмите на строку — покажу место. Уберите лишние, если это не знак."
+                    : "Возможно, это знаки в любом месте кадра. Нажмите на строку — покажу место и время. Уберите лишние, если это не знак.");
+        }
+
+        StringBuilder signature = new StringBuilder();
+        signature.append(selected == null ? "-" : System.identityHashCode(selected))
+                .append('|').append(selectedWatermark);
+        for (WatermarkMark mark : marks) {
+            signature.append(mark.enabled ? '1' : '0')
+                    .append(markInsideCrop(mark) ? 'i' : 'o')
+                    .append(mark.kind);
+        }
+        if (signature.toString().equals(watermarkUiSignature)) {
+            return;
+        }
+        watermarkUiSignature = signature.toString();
+        watermarkList.removeAllViews();
+        watermarkList.setVisibility(marks.isEmpty() ? View.GONE : View.VISIBLE);
+        for (int i = 0; i < marks.size(); i++) {
+            watermarkList.addView(buildMarkRow(i, marks.get(i)));
+        }
+    }
+
+    private boolean idleForMarks() {
+        return selected != null && !rendering && !preparing;
+    }
+
+    private View buildMarkRow(int index, WatermarkMark mark) {
+        boolean inside = mark.enabled && markInsideCrop(mark);
+        String when;
+        if (selected != null && selected.isPhoto) {
+            when = "на фото";
+        } else if (mark.kind == WatermarkMark.KIND_STATIC) {
+            when = "весь ролик";
+        } else {
+            when = VideoItem.durationLabel(mark.startMs) + "–" + VideoItem.durationLabel(mark.endMs);
+        }
+        String status = !mark.enabled ? "скрыт" : (inside ? "в кадре" : "вне кадра");
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setBackgroundResource(R.drawable.bg_mark_row);
+        row.setPadding(dp(10), dp(5), dp(4), dp(5));
+        LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rowParams.topMargin = index == 0 ? 0 : dp(5);
+        row.setLayoutParams(rowParams);
+        row.setSelected(index == selectedWatermark);
+        row.setClickable(true);
+        row.setFocusable(true);
+
+        TextView title = new TextView(this);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        title.setIncludeFontPadding(false);
+        title.setSingleLine(true);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        title.setText((index + 1) + "  ·  " + when + "  ·  " + status);
+        title.setTextColor(getColor(index == selectedWatermark
+                ? R.color.accent : (mark.enabled ? R.color.text_primary : R.color.text_tertiary)));
+        row.addView(title, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView action = new TextView(this);
+        action.setText(mark.enabled ? "Не знак" : "Вернуть");
+        action.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        action.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        action.setIncludeFontPadding(false);
+        action.setGravity(Gravity.CENTER);
+        action.setPadding(dp(9), dp(7), dp(9), dp(7));
+        action.setTextColor(getColor(mark.enabled ? R.color.text_secondary : R.color.accent));
+        action.setClickable(true);
+        action.setFocusable(true);
+        action.setOnClickListener(v -> toggleWatermark(index));
+        row.addView(action);
+
+        row.setOnClickListener(v -> selectWatermark(index));
+        return row;
     }
 
     private void applyCropToAll() {
@@ -1431,6 +2081,10 @@ public class MainActivity extends ComponentActivity {
             return;
         }
         releasePlayer();
+        scanGeneration++;
+        watermarkScanning = false;
+        scanningItem = null;
+        pendingScanItem = null;
         rendering = true;
         savedUris.clear();
         failedLines.clear();
@@ -1584,6 +2238,9 @@ public class MainActivity extends ComponentActivity {
         if (mediaExecutor != null) {
             mediaExecutor.shutdownNow();
         }
+        if (scanExecutor != null) {
+            scanExecutor.shutdownNow();
+        }
         releasePlayer();
         mainHandler.removeCallbacksAndMessages(null);
         for (VideoItem item : items) {
@@ -1592,6 +2249,11 @@ public class MainActivity extends ComponentActivity {
             }
         }
         items.clear();
+        previewView.setPhoto(null);
+        setPhotoBitmap(null);
+        if (photoItem != null && photoItem.thumbnail != null && !photoItem.thumbnail.isRecycled()) {
+            photoItem.thumbnail.recycle();
+        }
         super.onDestroy();
     }
 }

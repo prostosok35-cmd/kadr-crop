@@ -1,4 +1,4 @@
-const APK_PATH = "/kadr-crop-v1.4.0.apk";
+const APK_PATH = "/kadr-crop-v1.5.0.apk";
 
 export default {
   async fetch(request, env) {
@@ -12,7 +12,7 @@ export default {
       }
       const headers = new Headers(assetResponse.headers);
       headers.set("Content-Type", "application/vnd.android.package-archive");
-      headers.set("Content-Disposition", 'attachment; filename="kadr-crop-v1.4.0.apk"');
+      headers.set("Content-Disposition", 'attachment; filename="kadr-crop-v1.5.0.apk"');
       headers.set("Cache-Control", "public, max-age=3600");
       return new Response(assetResponse.body, {
         status: assetResponse.status,
