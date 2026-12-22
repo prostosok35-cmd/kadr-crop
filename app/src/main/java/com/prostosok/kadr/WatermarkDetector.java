@@ -32,8 +32,8 @@ public final class WatermarkDetector {
     private static final int DARK_STROKE = 58;
     private static final double STATIC_PERSIST_RATIO = 0.65;
     private static final double MIN_MOTION = 3.0;
-    private static final int MAX_MARKS = 5;
-    private static final int MAX_STATIC = 3;
+    private static final int MAX_MARKS = 8;
+    private static final int MAX_STATIC = 4;
 
     private WatermarkDetector() {
     }
@@ -301,6 +301,42 @@ public final class WatermarkDetector {
         boolean[] persistent = new boolean[w * h];
         for (int p = 0; p < persistent.length; p++) {
             persistent[p] = edgeCount[p] >= minCount;
+        }
+        // A logo can stay in place only during a part of the clip (a corner badge in one scene,
+        // an intro logo). Look for edges that stay in place through a short window of frames, so
+        // such marks are found too, not only marks present through the whole clip.
+        int window = Math.min(n, Math.max(4, (int) Math.ceil(n / 4.0)));
+        // The edge must stay on the same pixels in every frame of the window. A moving mark
+        // sweeps past a pixel and does not stay in all frames, so it is not taken for a logo.
+        int windowNeed = window;
+        int[] win = new int[w * h];
+        for (int i = 0; i < window; i++) {
+            boolean[] map = edges[i];
+            for (int p = 0; p < map.length; p++) {
+                if (map[p]) {
+                    win[p]++;
+                }
+            }
+        }
+        for (int start = 0; ; start++) {
+            for (int p = 0; p < win.length; p++) {
+                if (win[p] >= windowNeed) {
+                    persistent[p] = true;
+                }
+            }
+            if (start >= n - window) {
+                break;
+            }
+            boolean[] out = edges[start];
+            boolean[] in = edges[start + window];
+            for (int p = 0; p < out.length; p++) {
+                if (out[p]) {
+                    win[p]--;
+                }
+                if (in[p]) {
+                    win[p]++;
+                }
+            }
         }
 
         int cell = Math.max(4, Math.min(w, h) / 16);
@@ -613,20 +649,22 @@ public final class WatermarkDetector {
                 box.confidence = 0.45f
                         + 0.25f * Math.min(1f, brightFraction / 0.25f)
                         + 0.20f * Math.min(1f, density / 0.15f);
-                if (!overlapsStatic(box, statics)) {
+                if (!overlapsStatic(box, statics, timesMs)) {
                     boxes.add(box);
                 }
             }
             perFrame.add(boxes);
         }
 
-        // Link boxes at the same place across neighbouring frames into tracks.
+        // Link boxes across neighbouring frames into tracks. A box may stay in place (a pop-up)
+        // or move (a sliding logo, a moving caption), so a box also matches a track when its
+        // centre is close to the last box and the size is similar.
         List<List<Box>> tracks = new ArrayList<>();
         List<Integer> trackLastFrame = new ArrayList<>();
         for (int i = 0; i < n; i++) {
             for (Box box : perFrame.get(i)) {
                 int best = -1;
-                float bestIou = 0.45f;
+                float bestScore = -1f;
                 for (int t = 0; t < tracks.size(); t++) {
                     if (trackLastFrame.get(t) != i - 1) {
                         continue;
@@ -634,8 +672,25 @@ public final class WatermarkDetector {
                     Box last = tracks.get(t).get(tracks.get(t).size() - 1);
                     float iou = WatermarkMark.iou(last.left, last.top, last.right, last.bottom,
                             box.left, box.top, box.right, box.bottom);
-                    if (iou > bestIou) {
-                        bestIou = iou;
+                    float score = -1f;
+                    if (iou >= 0.45f) {
+                        score = iou;
+                    } else {
+                        float dx = Math.abs((last.left + last.right) - (box.left + box.right)) / 2f;
+                        float dy = Math.abs((last.top + last.bottom) - (box.top + box.bottom)) / 2f;
+                        float lastSize = Math.max(last.right - last.left, last.bottom - last.top);
+                        float boxSize = Math.max(box.right - box.left, box.bottom - box.top);
+                        float maxSize = Math.max(lastSize, boxSize);
+                        float minSize = Math.min(lastSize, boxSize);
+                        if (maxSize > 0f && minSize / maxSize >= 0.5f) {
+                            float normDist = Math.max(dx, dy) / maxSize;
+                            if (normDist <= 0.9f) {
+                                score = 0.45f + 0.10f * (1f - Math.min(1f, normDist));
+                            }
+                        }
+                    }
+                    if (score > bestScore) {
+                        bestScore = score;
                         best = t;
                     }
                 }
@@ -654,11 +709,21 @@ public final class WatermarkDetector {
         int minHits = Math.max(2, (int) Math.ceil(n * 0.12));
         for (List<Box> track : tracks) {
             int hits = track.size();
-            if (hits < minHits || hits >= n) {
+            if (hits < minHits) {
                 continue;
             }
             Box first = track.get(0);
             Box last = track.get(hits - 1);
+            // A mark fixed in place through the whole clip is handled by the static pass.
+            // A mark that moves is kept even when it is visible through the whole clip.
+            float startIou = WatermarkMark.iou(first.left, first.top, first.right, first.bottom,
+                    last.left, last.top, last.right, last.bottom);
+            float firstSize = Math.max(first.right - first.left, first.bottom - first.top);
+            float lastSize = Math.max(last.right - last.left, last.bottom - last.top);
+            boolean moved = startIou < 0.6f || Math.abs(firstSize - lastSize) > 0.25f * firstSize;
+            if (hits >= n && !moved) {
+                continue;
+            }
             float confidence = 0f;
             float l = 1f, t = 1f, r = 0f, b = 0f;
             for (Box box : track) {
@@ -737,8 +802,12 @@ public final class WatermarkDetector {
         return pairs == 0 ? 0 : sum / pairs;
     }
 
-    private static boolean overlapsStatic(Box box, List<WatermarkMark> statics) {
+    private static boolean overlapsStatic(Box box, List<WatermarkMark> statics, long[] timesMs) {
+        long boxTime = timesMs[box.frame];
         for (WatermarkMark mark : statics) {
+            if (boxTime < mark.startMs || boxTime > mark.endMs) {
+                continue;
+            }
             float iou = WatermarkMark.iou(mark.left, mark.top, mark.right, mark.bottom,
                     box.left, box.top, box.right, box.bottom);
             if (iou > 0.25f) {
