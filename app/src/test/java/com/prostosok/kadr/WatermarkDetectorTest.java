@@ -165,6 +165,83 @@ public class WatermarkDetectorTest {
                 moving.startMs <= 3000L && moving.endMs >= 8500L);
     }
 
+    /** Sharp patch at the same place whose pattern changes every frame (a busy scene detail). */
+    private static void paintChangingBox(int[] frame, int x1, int y1, int x2, int y2,
+                                         int frameIndex) {
+        for (int y = y1; y < y2; y++) {
+            for (int x = x1; x < x2; x++) {
+                boolean border = x == x1 || x == x2 - 1 || y == y1 || y == y2 - 1;
+                int hash = x * 374761393 + y * 668265263 + frameIndex * 1274126177;
+                hash = (hash ^ (hash >>> 13)) * 1274126177;
+                boolean stripe = ((hash >>> 16) & 1) == 0;
+                frame[y * W + x] = border || stripe ? 10 : 250;
+            }
+        }
+    }
+
+    /** A busy still picture: same sharp pattern on every frame. */
+    private static int[] busyStillScene() {
+        int[] frame = new int[W * H];
+        for (int y = 0; y < H; y++) {
+            for (int x = 0; x < W; x++) {
+                int bx = (x * 7 + y * 3) % 11;
+                int by = (x * 5 + y * 13) % 9;
+                boolean dark = bx < 4 || by < 2;
+                frame[y * W + x] = dark ? 30 : 225;
+            }
+        }
+        return frame;
+    }
+
+    @Test
+    public void ignoresChangingSceneDetails() {
+        List<int[]> list = new ArrayList<>();
+        for (int i = 0; i < N; i++) {
+            int[] frame = background(i);
+            // Sharp patch at the same spot on frames 2..9, but its picture changes every frame.
+            if (i >= 2 && i <= 9) {
+                paintChangingBox(frame, 34, 22, 62, 32, i);
+            }
+            list.add(frame);
+        }
+        List<WatermarkMark> marks = WatermarkDetector.detect(list, W, H, times(), N * 1000L);
+        assertTrue("changing scene texture must not be reported", marks.isEmpty());
+    }
+
+    @Test
+    public void ignoresBusyStillScene() {
+        int[] still = busyStillScene();
+        List<int[]> list = new ArrayList<>();
+        for (int i = 0; i < N; i++) {
+            list.add(still.clone());
+        }
+        List<WatermarkMark> marks = WatermarkDetector.detect(list, W, H, times(), N * 1000L);
+        assertTrue("still busy scene must not be reported", marks.isEmpty());
+    }
+
+    @Test
+    public void findsSemiTransparentLogoOnMovingBackground() {
+        List<int[]> list = new ArrayList<>();
+        for (int i = 0; i < N; i++) {
+            int[] frame = background(i);
+            // Logo at 45% opacity: the scene shows faintly through it.
+            for (int y = 4; y < 13; y++) {
+                for (int x = 72; x < 92; x++) {
+                    boolean border = x == 72 || x == 91 || y == 4 || y == 12;
+                    boolean stripe = ((x - 72) % 4) < 2;
+                    int src = border || stripe ? 10 : 250;
+                    int p = y * W + x;
+                    frame[p] = (int) Math.round(0.45 * src + 0.55 * frame[p]);
+                }
+            }
+            list.add(frame);
+        }
+        List<WatermarkMark> marks = WatermarkDetector.detect(list, W, H, times(), N * 1000L);
+        WatermarkMark logo = findCentered(marks, 82f / W, 8.5f / H);
+        assertNotNull("semi-transparent logo should be found", logo);
+        assertTrue(logo.kind == WatermarkMark.KIND_STATIC);
+    }
+
     @Test
     public void findsMarksOnSinglePhoto() {
         int[] photo = background(0);
