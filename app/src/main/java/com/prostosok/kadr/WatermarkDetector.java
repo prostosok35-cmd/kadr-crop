@@ -8,17 +8,22 @@ import java.util.List;
  * Pure heuristic detector for overlay candidates (watermarks, logos, pop-up links, stickers).
  *
  * <p>It works on a handful of small grayscale frames, so it runs on any phone without network or
- * heavy models. It searches the whole frame, centre included. Two ideas do the work:
+ * heavy models. It searches the whole frame, centre included. Three ideas do the work:
  *
  * <ul>
  *   <li><b>Static marks.</b> A logo sits on the same pixels while the scene moves. Edges that
  *       stay in place through most frames are clustered into rectangles anywhere in the frame.
- *       For every candidate its visibility is then checked frame by frame, so a mark that is
+ *       Every candidate is then checked with a patch comparison: the mark must keep the same
+ *       picture from frame to frame, while the scene around it must change. A mark that is
  *       hidden for a while is split into exact time ranges. If the clip itself is almost still,
  *       this pass is skipped: it cannot tell a logo from the scene.
  *   <li><b>Appearing marks.</b> Links, badges and captions have sharp edges. Each frame is
- *       searched for compact edge-dense boxes; boxes that repeat at the same spot in several
- *       frames, but not in all, are reported with their time range.
+ *       searched for compact edge-dense boxes. Boxes are linked into tracks only when the
+ *       picture inside stays the same, and a track must start or end with a sudden local change
+ *       of the picture, so a busy part of the scene is not taken for an overlay.
+ *   <li><b>Photos.</b> A still picture has no motion. The photo pass looks only for compact
+ *       clusters of sharp strokes that are isolated from their surroundings (calm background
+ *       around them), which is how a logo or caption looks on a photo.
  * </ul>
  *
  * <p>The detector is deliberately conservative on confidence and never claims to be certain.
@@ -34,6 +39,17 @@ public final class WatermarkDetector {
     private static final double MIN_MOTION = 3.0;
     private static final int MAX_MARKS = 8;
     private static final int MAX_STATIC = 4;
+
+    /** A patch must keep its look from frame to frame to count as an overlay. */
+    private static final float MIN_PATCH_NCC = 0.60f;
+    /** Two neighbouring boxes belong to the same mark only when their look matches. */
+    private static final float MIN_TRACK_NCC = 0.55f;
+    /** The mark must be clearly more stable than the scene around it. */
+    private static final float MIN_STABILITY_CONTRAST = 0.08f;
+    /** Below this motion the scene cannot tell a logo from the background. */
+    private static final float MIN_LOCAL_MOTION = 1.2f;
+    /** The ring around a mark on a photo must be calmer than the mark itself. */
+    private static final float PHOTO_ISOLATION = 1.45f;
 
     private WatermarkDetector() {
     }
@@ -109,8 +125,9 @@ public final class WatermarkDetector {
     /**
      * Finds overlay candidates on a single still image (a photo). A photo has no motion to tell
      * an overlay from the scene, so the detector looks for compact clusters of sharp, bright or
-     * dark edges anywhere in the frame and gives a small bonus to the edges of the frame, where a
-     * watermark usually sits. Every result is only a candidate.
+     * dark strokes that stand on a calm background (an isolated logo or caption), and gives a
+     * small bonus to the edges of the frame, where a watermark usually sits. Every result is
+     * only a candidate.
      *
      * @param luma luma plane of the image, values 0..255, {@code w*h} long
      * @return candidate marks with zero time range, never {@code null}
@@ -229,16 +246,42 @@ public final class WatermarkDetector {
             int area = (x2 - x1) * (y2 - y1);
             float density = strokePixels / (float) area;
             float brightFraction = brightPixels / (float) area;
-            if (density < 0.06f || brightFraction < 0.08f) {
+            if (density < 0.10f || brightFraction < 0.12f) {
+                continue;
+            }
+            // On a photo a real overlay is an isolated cluster: the ring around it is calmer
+            // than the mark itself. A textured part of the scene has busy surroundings too.
+            int marginX = Math.max(2, (x2 - x1) / 2);
+            int marginY = Math.max(2, (y2 - y1) / 2);
+            int rx1 = Math.max(0, x1 - marginX);
+            int ry1 = Math.max(0, y1 - marginY);
+            int rx2 = Math.min(w, x2 + marginX);
+            int ry2 = Math.min(h, y2 + marginY);
+            int ringEdges = 0;
+            int ringTotal = 0;
+            for (int y = ry1; y < ry2; y++) {
+                for (int x = rx1; x < rx2; x++) {
+                    if (x >= x1 && x < x2 && y >= y1 && y < y2) {
+                        continue;
+                    }
+                    ringTotal++;
+                    if (strongEdge[y * w + x]) {
+                        ringEdges++;
+                    }
+                }
+            }
+            float ringDensity = ringTotal >= 12 ? ringEdges / (float) ringTotal : 0f;
+            if (density < ringDensity * PHOTO_ISOLATION + 0.02f) {
                 continue;
             }
             float cx = (x1 + x2) / 2f / w;
             float cy = (y1 + y2) / 2f / h;
             boolean nearEdge = cx < 0.30f || cx > 0.70f || cy < 0.25f || cy > 0.75f;
-            float confidence = 0.40f
+            float confidence = 0.36f
                     + 0.22f * Math.min(1f, density / 0.18f)
                     + 0.22f * Math.min(1f, brightFraction / 0.30f)
-                    + (nearEdge ? 0.12f : 0f);
+                    + 0.08f * Math.min(1f, (density - ringDensity) / 0.25f)
+                    + (nearEdge ? 0.10f : 0f);
             WatermarkMark mark = new WatermarkMark(
                     x1 / (float) w, y1 / (float) h, x2 / (float) w, y2 / (float) h,
                     0L, 0L, WatermarkMark.KIND_STATIC, confidence);
@@ -454,7 +497,7 @@ public final class WatermarkDetector {
                 continue;
             }
             // The mark is only a candidate; its confidence does not depend on the position.
-            float confidence = 0.46f
+            float baseConfidence = 0.46f
                     + 0.40f * Math.min(1f, density / 0.16f)
                     + 0.08f * (float) Math.min(1.0, motion / 15.0);
 
@@ -499,15 +542,21 @@ public final class WatermarkDetector {
                 }
                 int runFrames = j - i + 1;
                 if (runFrames >= minRun) {
-                    boolean full = i == 0 && j == n - 1;
-                    long startMs = full ? 0L : boundaryStart(timesMs, i);
-                    long endMs = full ? durationMs : boundaryEnd(timesMs, j, n, durationMs);
-                    int kind = full ? WatermarkMark.KIND_STATIC : WatermarkMark.KIND_APPEARING;
-                    WatermarkMark mark = new WatermarkMark(
-                            x1 / (float) w, y1 / (float) h, x2 / (float) w, y2 / (float) h,
-                            startMs, endMs, kind, confidence);
-                    if (!isDuplicate(marks, mark)) {
-                        marks.add(mark);
+                    // The box must hold the same picture during the run while the scene around
+                    // it changes. A busy scene detail fails this check even if its edges repeat.
+                    float stability = verifyRun(frames, w, h, x1, y1, x2, y2, i, j);
+                    if (stability >= 0f) {
+                        boolean full = i == 0 && j == n - 1;
+                        long startMs = full ? 0L : boundaryStart(timesMs, i);
+                        long endMs = full ? durationMs : boundaryEnd(timesMs, j, n, durationMs);
+                        int kind = full ? WatermarkMark.KIND_STATIC : WatermarkMark.KIND_APPEARING;
+                        float confidence = baseConfidence + 0.08f * stability;
+                        WatermarkMark mark = new WatermarkMark(
+                                x1 / (float) w, y1 / (float) h, x2 / (float) w, y2 / (float) h,
+                                startMs, endMs, kind, confidence);
+                        if (!isDuplicate(marks, mark)) {
+                            marks.add(mark);
+                        }
                     }
                 }
                 i = j + 1;
@@ -658,7 +707,9 @@ public final class WatermarkDetector {
 
         // Link boxes across neighbouring frames into tracks. A box may stay in place (a pop-up)
         // or move (a sliding logo, a moving caption), so a box also matches a track when its
-        // centre is close to the last box and the size is similar.
+        // centre is close to the last box and the size is similar. In both cases the picture
+        // inside must stay the same: a scene detail that changes from frame to frame is not
+        // linked, so it cannot become a mark.
         List<List<Box>> tracks = new ArrayList<>();
         List<Integer> trackLastFrame = new ArrayList<>();
         for (int i = 0; i < n; i++) {
@@ -689,6 +740,14 @@ public final class WatermarkDetector {
                             }
                         }
                     }
+                    if (score < 0f) {
+                        continue;
+                    }
+                    float look = appearanceSimilarity(frames, last, box, w, h);
+                    if (look < MIN_TRACK_NCC) {
+                        continue;
+                    }
+                    score += 0.25f * look;
                     if (score > bestScore) {
                         bestScore = score;
                         best = t;
@@ -737,6 +796,18 @@ public final class WatermarkDetector {
             if (confidence < 0.58f && hits < Math.max(3, n / 5)) {
                 continue;
             }
+            // The overlay must start or end against a sudden local change of the picture.
+            // A detail that was always there in the scene does not pass this check.
+            boolean abrupt = false;
+            if (first.frame > 0) {
+                abrupt = abruptChange(frames, w, h, first, first.frame - 1);
+            }
+            if (!abrupt && last.frame < n - 1) {
+                abrupt = abruptChange(frames, w, h, last, last.frame + 1);
+            }
+            if (!abrupt && !(first.frame == 0 && last.frame == n - 1 && moved)) {
+                continue;
+            }
             long startMs = boundaryStart(timesMs, first.frame);
             long endMs = boundaryEnd(timesMs, last.frame, n, durationMs);
             // Widen the box slightly so the user sees the whole overlay, not just its core.
@@ -750,6 +821,262 @@ public final class WatermarkDetector {
             }
         }
         return marks;
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Verification helpers
+    // ---------------------------------------------------------------------------------------------
+
+    /**
+     * Checks that the patch keeps its look during the run while the scene around it moves.
+     *
+     * @return a 0..1 stability bonus, or a negative value when the run is rejected
+     */
+    private static float verifyRun(List<int[]> frames, int w, int h,
+                                   int x1, int y1, int x2, int y2,
+                                   int firstFrame, int lastFrame) {
+        int mx = Math.max(2, (x2 - x1) / 3);
+        int my = Math.max(2, (y2 - y1) / 3);
+        int ex1 = Math.max(0, x1 - mx);
+        int ey1 = Math.max(0, y1 - my);
+        int ex2 = Math.min(w, x2 + mx);
+        int ey2 = Math.min(h, y2 + my);
+        // Cell rounding adds a few pixels of background around the real mark. Skip that padding
+        // when comparing the mark itself, so a soft or translucent mark still matches well.
+        int inset = Math.max(0, Math.min(2, (Math.min(x2 - x1, y2 - y1) - 3) / 2));
+        int ix1 = x1 + inset;
+        int iy1 = y1 + inset;
+        int ix2 = x2 - inset;
+        int iy2 = y2 - inset;
+        double innerSum = 0;
+        double outerSum = 0;
+        double motionSum = 0;
+        int pairs = 0;
+        for (int f = firstFrame; f < lastFrame; f++) {
+            int[] a = frames.get(f);
+            int[] b = frames.get(f + 1);
+            innerSum += patchNcc(a, b, w, ix1, iy1, ix2, iy2);
+            outerSum += ringNcc(a, b, w, x1, y1, x2, y2, ex1, ey1, ex2, ey2);
+            motionSum += ringMeanAbsDiff(a, b, w, x1, y1, x2, y2, ex1, ey1, ex2, ey2);
+            pairs++;
+        }
+        if (pairs == 0) {
+            return -1f;
+        }
+        float inner = (float) (innerSum / pairs);
+        float outer = (float) (outerSum / pairs);
+        float localMotion = (float) (motionSum / pairs);
+        if (localMotion < MIN_LOCAL_MOTION) {
+            return -1f;
+        }
+        if (inner < MIN_PATCH_NCC) {
+            return -1f;
+        }
+        float contrast = inner - outer;
+        if (contrast < MIN_STABILITY_CONTRAST) {
+            return -1f;
+        }
+        return Math.min(1f, contrast / 0.35f);
+    }
+
+    /**
+     * True when the box content changed sharply against its surroundings between the box frame
+     * and {@code otherFrame}: the picture at that place jumped, while the ring around it did not.
+     */
+    private static boolean abruptChange(List<int[]> frames, int w, int h,
+                                        Box box, int otherFrame) {
+        int[] cur = frames.get(box.frame);
+        int[] prev = frames.get(otherFrame);
+        int x1 = Math.round(box.left * w);
+        int y1 = Math.round(box.top * h);
+        int x2 = Math.round(box.right * w);
+        int y2 = Math.round(box.bottom * h);
+        if (x2 - x1 < 3 || y2 - y1 < 3) {
+            return false;
+        }
+        int mx = Math.max(2, (x2 - x1) / 2);
+        int my = Math.max(2, (y2 - y1) / 2);
+        int ex1 = Math.max(0, x1 - mx);
+        int ey1 = Math.max(0, y1 - my);
+        int ex2 = Math.min(w, x2 + mx);
+        int ey2 = Math.min(h, y2 + my);
+        float inside = meanAbsDiff(cur, prev, w, x1, y1, x2, y2);
+        float outer = meanAbsDiff(cur, prev, w, ex1, ey1, ex2, ey2);
+        int insideArea = (x2 - x1) * (y2 - y1);
+        int outerArea = (ex2 - ex1) * (ey2 - ey1);
+        int ringArea = Math.max(1, outerArea - insideArea);
+        float ring = Math.max(0f, (outer * outerArea - inside * insideArea) / ringArea);
+        return inside >= 5f && inside >= ring * 1.30f;
+    }
+
+    /** Normalized cross-correlation of the two patches (same rectangle) in two frames. */
+    private static float patchNcc(int[] a, int[] b, int w, int x1, int y1, int x2, int y2) {
+        return patchNcc(a, b, w, x1, y1, x2, y2, x1, y1);
+    }
+
+    private static float patchNcc(int[] a, int[] b, int w,
+                                  int ax1, int ay1, int ax2, int ay2, int bx1, int by1) {
+        int cw = ax2 - ax1;
+        int ch = ay2 - ay1;
+        if (cw < 3 || ch < 3) {
+            return 0f;
+        }
+        double sa = 0;
+        double sb = 0;
+        double saa = 0;
+        double sbb = 0;
+        double sab = 0;
+        int count = cw * ch;
+        for (int dy = 0; dy < ch; dy++) {
+            int ra = (ay1 + dy) * w + ax1;
+            int rb = (by1 + dy) * w + bx1;
+            for (int dx = 0; dx < cw; dx++) {
+                double va = a[ra + dx];
+                double vb = b[rb + dx];
+                sa += va;
+                sb += vb;
+                saa += va * va;
+                sbb += vb * vb;
+                sab += va * vb;
+            }
+        }
+        double ma = sa / count;
+        double mb = sb / count;
+        double varA = saa / count - ma * ma;
+        double varB = sbb / count - mb * mb;
+        if (varA < 9.0 || varB < 9.0) {
+            return Math.abs(ma - mb) < 6.0 ? 0.9f : 0f;
+        }
+        double cov = sab / count - ma * mb;
+        return (float) (cov / Math.sqrt(varA * varB));
+    }
+
+    /**
+     * How close the picture of two tracked boxes is (the same mark should look the same). The box
+     * bounds are rounded to a coarser grid, so a small shift of a couple of pixels is allowed when
+     * the two pictures are aligned.
+     */
+    private static float appearanceSimilarity(List<int[]> frames, Box a, Box b, int w, int h) {
+        int ax1 = Math.round(a.left * w);
+        int ay1 = Math.round(a.top * h);
+        int ax2 = Math.round(a.right * w);
+        int ay2 = Math.round(a.bottom * h);
+        int bx1 = Math.round(b.left * w);
+        int by1 = Math.round(b.top * h);
+        int bx2 = Math.round(b.right * w);
+        int by2 = Math.round(b.bottom * h);
+        int aw = ax2 - ax1;
+        int ah = ay2 - ay1;
+        int bw = bx2 - bx1;
+        int bh = by2 - by1;
+        int shift = 2;
+        int coreW = Math.min(aw, bw) - 2 * shift;
+        int coreH = Math.min(ah, bh) - 2 * shift;
+        if (coreW < 4 || coreH < 4) {
+            return 0f;
+        }
+        int[] fa = frames.get(a.frame);
+        int[] fb = frames.get(b.frame);
+        int acx1 = (ax1 + ax2) / 2 - coreW / 2;
+        int acy1 = (ay1 + ay2) / 2 - coreH / 2;
+        int bcx = (bx1 + bx2) / 2;
+        int bcy = (by1 + by2) / 2;
+        if (acx1 < 0 || acy1 < 0 || acx1 + coreW > w || acy1 + coreH > h) {
+            return 0f;
+        }
+        float best = -1f;
+        for (int dy = -shift; dy <= shift; dy++) {
+            for (int dx = -shift; dx <= shift; dx++) {
+                int bx = bcx - coreW / 2 + dx;
+                int by = bcy - coreH / 2 + dy;
+                if (bx < 0 || by < 0 || bx + coreW > w || by + coreH > h) {
+                    continue;
+                }
+                float v = patchNcc(fa, fb, w, acx1, acy1, acx1 + coreW, acy1 + coreH, bx, by);
+                if (v > best) {
+                    best = v;
+                }
+            }
+        }
+        return Math.max(0f, best);
+    }
+
+    /** Normalized cross-correlation of the ring around a rectangle (the rectangle is skipped). */
+    private static float ringNcc(int[] a, int[] b, int w,
+                                 int x1, int y1, int x2, int y2,
+                                 int ex1, int ey1, int ex2, int ey2) {
+        double sa = 0;
+        double sb = 0;
+        double saa = 0;
+        double sbb = 0;
+        double sab = 0;
+        int count = 0;
+        for (int y = ey1; y < ey2; y++) {
+            boolean innerRow = y >= y1 && y < y2;
+            int row = y * w;
+            for (int x = ex1; x < ex2; x++) {
+                if (innerRow && x >= x1 && x < x2) {
+                    continue;
+                }
+                double va = a[row + x];
+                double vb = b[row + x];
+                sa += va;
+                sb += vb;
+                saa += va * va;
+                sbb += vb * vb;
+                sab += va * vb;
+                count++;
+            }
+        }
+        if (count < 12) {
+            return 0f;
+        }
+        double ma = sa / count;
+        double mb = sb / count;
+        double varA = saa / count - ma * ma;
+        double varB = sbb / count - mb * mb;
+        if (varA < 9.0 || varB < 9.0) {
+            return Math.abs(ma - mb) < 4.0 ? 0.4f : 0f;
+        }
+        double cov = sab / count - ma * mb;
+        return (float) (cov / Math.sqrt(varA * varB));
+    }
+
+    /** Mean absolute difference on the ring around a rectangle (the rectangle is skipped). */
+    private static float ringMeanAbsDiff(int[] a, int[] b, int w,
+                                         int x1, int y1, int x2, int y2,
+                                         int ex1, int ey1, int ex2, int ey2) {
+        long sum = 0;
+        int count = 0;
+        for (int y = ey1; y < ey2; y++) {
+            boolean innerRow = y >= y1 && y < y2;
+            int row = y * w;
+            for (int x = ex1; x < ex2; x++) {
+                if (innerRow && x >= x1 && x < x2) {
+                    continue;
+                }
+                sum += Math.abs(a[row + x] - b[row + x]);
+                count++;
+            }
+        }
+        return count < 12 ? 0f : sum / (float) count;
+    }
+
+    private static float meanAbsDiff(int[] a, int[] b, int w,
+                                     int x1, int y1, int x2, int y2) {
+        if (x2 <= x1 || y2 <= y1) {
+            return 0f;
+        }
+        long sum = 0;
+        int count = 0;
+        for (int y = y1; y < y2; y++) {
+            int row = y * w;
+            for (int x = x1; x < x2; x++) {
+                sum += Math.abs(a[row + x] - b[row + x]);
+                count++;
+            }
+        }
+        return count == 0 ? 0f : sum / (float) count;
     }
 
     // ---------------------------------------------------------------------------------------------

@@ -20,8 +20,8 @@ public final class WatermarkScanner {
 
     /** Longest side of the analysis frame in pixels. Small enough to scan in a couple of seconds. */
     private static final int ANALYSIS_MAX_SIDE = 256;
-    private static final int ANALYSIS_MAX_WIDTH = 160;
-    private static final int ANALYSIS_MAX_HEIGHT = 120;
+    private static final int ANALYSIS_MAX_WIDTH = 192;
+    private static final int ANALYSIS_MAX_HEIGHT = 144;
 
     private WatermarkScanner() {
     }
@@ -37,8 +37,8 @@ public final class WatermarkScanner {
                 || item.height <= 0) {
             return Collections.emptyList();
         }
-        // About two samples per second (8..32), so the time ranges of a mark are short.
-        int samples = Math.max(8, Math.min(32, (int) Math.round(item.durationMs / 500.0)));
+        // About two samples per second (10..24), so the time ranges of a mark are short.
+        int samples = Math.max(10, Math.min(24, (int) Math.round(item.durationMs / 500.0)));
         float scale = Math.min(ANALYSIS_MAX_WIDTH / (float) item.width,
                 ANALYSIS_MAX_HEIGHT / (float) item.height);
         int w = Math.max(48, Math.round(item.width * scale));
@@ -56,11 +56,22 @@ public final class WatermarkScanner {
                 timeMs = Math.max(0L, Math.min(item.durationMs - 1L, timeMs));
                 Bitmap frame = null;
                 try {
+                    // OPTION_CLOSEST gives the real frame near the time, not the nearest
+                    // keyframe, so neighbouring samples differ and the motion test works.
                     frame = retriever.getScaledFrameAtTime(
-                            timeMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                            timeMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST,
                             ANALYSIS_MAX_SIDE, ANALYSIS_MAX_SIDE);
                 } catch (Exception ignored) {
-                    // Try the next sample.
+                    // Fall back to a keyframe below.
+                }
+                if (frame == null) {
+                    try {
+                        frame = retriever.getScaledFrameAtTime(
+                                timeMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                                ANALYSIS_MAX_SIDE, ANALYSIS_MAX_SIDE);
+                    } catch (Exception ignored) {
+                        // Try the next sample.
+                    }
                 }
                 if (frame == null) {
                     continue;
