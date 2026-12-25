@@ -45,9 +45,10 @@ img,svg{display:block}
   mask-image:radial-gradient(ellipse 90% 65% at 50% 0%,#000 35%,transparent 85%);
   -webkit-mask-image:radial-gradient(ellipse 90% 65% at 50% 0%,#000 35%,transparent 85%);
 }
-.glow{position:fixed;border-radius:50%;filter:blur(110px);z-index:-2;pointer-events:none;opacity:.5}
-.glow-a{width:560px;height:560px;background:#4d6b14;top:-260px;left:-160px}
-.glow-b{width:620px;height:620px;background:#263447;top:120px;right:-280px;opacity:.65}
+.glow{position:fixed;border-radius:50%;filter:blur(110px);z-index:-2;pointer-events:none;opacity:.5;transition:transform .8s cubic-bezier(.22,1,.36,1)}
+.glow-a{width:560px;height:560px;background:#4d6b14;top:-260px;left:-160px;animation:glowPulse 8s ease-in-out infinite}
+.glow-b{width:620px;height:620px;background:#263447;top:120px;right:-280px;opacity:.65;animation:glowPulse 10s ease-in-out infinite 2s}
+@keyframes glowPulse{0%,100%{transform:scale(1);opacity:.5}50%{transform:scale(1.12);opacity:.7}}
 
 .wrap{width:min(1180px,calc(100% - 40px));margin:0 auto}
 
@@ -101,6 +102,8 @@ h1 em{font-style:normal;color:var(--accent)}
 }
 .btn-primary:hover{transform:translateY(-2px);box-shadow:0 16px 40px rgba(196,240,60,.3)}
 .btn-primary:active{transform:translateY(0)}
+.btn-primary{animation:ctaPulse 3s ease-in-out infinite}
+@keyframes ctaPulse{0%,100%{box-shadow:0 12px 34px rgba(196,240,60,.2)}50%{box-shadow:0 12px 44px rgba(196,240,60,.35)}}
 .btn svg{width:19px;height:19px;flex:none}
 .btn-secondary{
   color:var(--text);border:1px solid var(--line);background:rgba(20,23,29,.7);
@@ -232,6 +235,8 @@ h2{margin:0;font-size:clamp(30px,4.4vw,52px);line-height:1.02;letter-spacing:-.0
   transition:border-color .2s,transform .2s;
 }
 .card:hover{border-color:var(--line-2);transform:translateY(-3px)}
+.card{opacity:0;transform:translateY(24px);transition:border-color .2s,transform .5s cubic-bezier(.22,1,.36,1),opacity .6s ease}
+.card.visible{opacity:1;transform:translateY(0)}
 .card::before{content:"";position:absolute;inset:0;background:radial-gradient(300px 120px at 100% 0,rgba(217,255,87,.08),transparent 70%);pointer-events:none}
 .card-top{display:flex;align-items:center;justify-content:space-between;margin-bottom:28px}
 .card-num{font:700 11px var(--mono);color:var(--dim);letter-spacing:.08em}
@@ -247,6 +252,8 @@ h2{margin:0;font-size:clamp(30px,4.4vw,52px);line-height:1.02;letter-spacing:-.0
 .step-n{font:700 11px var(--mono);color:var(--accent);letter-spacing:.1em}
 .step h3{font-size:17px;letter-spacing:-.02em;margin:13px 0 8px;font-weight:800}
 .step p{margin:0;color:var(--muted);font-size:13.5px;line-height:1.58}
+.step{opacity:0;transform:translateY(16px);transition:opacity .5s ease,transform .5s cubic-bezier(.22,1,.36,1)}
+.step.visible{opacity:1;transform:translateY(0)}
 
 /* download */
 .download-card{
@@ -266,6 +273,9 @@ h2{margin:0;font-size:clamp(30px,4.4vw,52px);line-height:1.02;letter-spacing:-.0
 .download-grid{position:relative;z-index:1;display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,.8fr);gap:34px;align-items:end}
 .download-kicker{font:700 11px var(--mono);letter-spacing:.16em;text-transform:uppercase;margin:0 0 14px;color:rgba(16,20,8,.65)}
 .download-card h2{color:var(--ink);max-width:13ch}
+.download-card{overflow:hidden;position:relative}
+.download-card::after{animation:ringDrift 20s linear infinite}
+@keyframes ringDrift{0%{transform:rotate(0deg)}100%{transform:rotate(360deg)}}
 .download-card p{color:rgba(16,20,8,.78);font-size:15.5px;line-height:1.6;margin:18px 0 0;max-width:52ch}
 .download-actions{display:flex;flex-direction:column;align-items:stretch;gap:12px}
 .btn-dark{
@@ -356,6 +366,7 @@ footer{padding:34px 0 40px;color:var(--dim);font-size:13px}
     <nav class="nav-links" aria-label="Навигация">
       <a class="nav-link hide-mobile" href="#features">Возможности</a>
       <a class="nav-link hide-mobile" href="#how">Как это работает</a>
+      <a class="nav-link" href="https://t.me/noyumeAnime" target="_blank" rel="noopener" style="color:#5ac8fa;border-color:rgba(90,200,250,.25);background:rgba(90,200,250,.06)">Telegram ↗</a>
       <a class="nav-link ghost-accent" href="https://github.com/prostosok35-cmd/kadr-crop" target="_blank" rel="noopener">GitHub ↗</a>
     </nav>
   </div>
@@ -376,7 +387,7 @@ footer{padding:34px 0 40px;color:var(--dim);font-size:13px}
           </a>
           <a class="btn btn-secondary" href="https://github.com/prostosok35-cmd/kadr-crop" target="_blank" rel="noopener">Исходный код ↗</a>
         </div>
-        <div class="hash"><span>SHA-256</span><code>e0004adaac285eb4195648dfae2ec92a40fac917e81da71599bea75c8151aeda</code></div>
+        <div class="hash"><span>SHA-256</span><code>de64b93606cba6f6f781c6309745e36a347ab2d1c0b16437a4553e07857add60</code></div>
         <div class="facts" aria-label="Коротко о приложении">
           <div class="fact"><b>7</b><span>форматов</span></div>
           <div class="fact"><b>до 5×</b><span>масштаб кадра</span></div>
@@ -545,7 +556,7 @@ footer{padding:34px 0 40px;color:var(--dim);font-size:13px}
         <div class="install-note">
           <p><b>Установка.</b> Откройте скачанный файл на телефоне. Если Android попросит, разрешите установку из этого источника для браузера или файлового менеджера. После установки откройте приложение «Кадр».</p>
           <p><b>Подпись.</b> APK подписан локальным Android debug-ключом: приватный ключ подписи не хранится в открытом репозитории. Для следующих версий его можно задать в переменных сборки.</p>
-          <p style="flex-basis:100%"><b>SHA-256 файла:</b> <span class="mono">e0004adaac285eb4195648dfae2ec92a40fac917e81da71599bea75c8151aeda</span></p>
+          <p style="flex-basis:100%"><b>SHA-256 файла:</b> <span class="mono">de64b93606cba6f6f781c6309745e36a347ab2d1c0b16437a4553e07857add60</span></p>
         </div>
       </div>
     </div>
@@ -557,9 +568,43 @@ footer{padding:34px 0 40px;color:var(--dim);font-size:13px}
     <div>
       <a href="https://github.com/prostosok35-cmd/kadr-crop" target="_blank" rel="noopener">github.com/prostosok35-cmd/kadr-crop ↗</a>
       <small style="display:block;margin-top:6px">Исходный код открыт, лицензия MIT. Видео не покидают устройство.</small>
+      <a href="https://t.me/noyumeAnime" target="_blank" rel="noopener" style="display:inline-flex;align-items:center;gap:6px;margin-top:10px;padding:6px 12px;border-radius:10px;border:1px solid rgba(90,200,250,.25);background:rgba(90,200,250,.06);color:#5ac8fa;font-size:12px;font-weight:700;text-decoration:none;transition:.2s">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M11.944 0A12 12 0 0 0 0 12a12 12 0 0 0 12 12 12 12 0 0 0 12-12A12 12 0 0 0 12 0h-.056zm4.962 7.224c.1-.002.321.023.465.14a.506.506 0 0 1 .171.325c.016.093.036.306.02.472-.18 1.898-.962 6.502-1.36 8.627-.168.9-.499 1.201-.82 1.23-.696.065-1.225-.46-1.9-.902-1.056-.693-1.653-1.124-2.678-1.8-1.185-.78-.417-1.21.258-1.91.177-.184 3.247-2.977 3.307-3.23.007-.032.014-.15-.056-.212s-.174-.041-.249-.024c-.106.024-1.793 1.14-5.061 3.345-.479.33-.913.49-1.302.48-.428-.008-1.252-.241-1.865-.44-.752-.245-1.349-.374-1.297-.789.027-.216.325-.437.893-.663 3.498-1.524 5.83-2.529 6.998-3.014 3.332-1.386 4.025-1.627 4.476-1.635z"/></svg>
+        @noyumeAnime
+      </a>
     </div>
     <small>Кадр · пакетная обрезка видео · v1.6.0</small>
   </div>
 </footer>
+<script>
+(function(){
+  var els=document.querySelectorAll('.card,.step');
+  if(!els.length)return;
+  if('IntersectionObserver' in window){
+    var io=new IntersectionObserver(function(entries){
+      entries.forEach(function(e,i){
+        if(e.isIntersecting){
+          setTimeout(function(){e.target.classList.add('visible')},i*80);
+          io.unobserve(e.target);
+        }
+      });
+    },{threshold:0.15});
+    els.forEach(function(el){io.observe(el)});
+  }else{
+    els.forEach(function(el){el.classList.add('visible')});
+  }
+  var glows=document.querySelectorAll('.glow');
+  if(glows.length&&window.matchMedia('(prefers-reduced-motion:no-preference)').matches){
+    document.addEventListener('mousemove',function(e){
+      var x=(e.clientX/window.innerWidth-.5)*20;
+      var y=(e.clientY/window.innerHeight-.5)*20;
+      glows.forEach(function(g,i){
+        var f=i===0?1:-0.7;
+        g.style.transform='translate('+x*f+'px,'+y*f+'px)';
+      });
+    },{passive:true});
+  }
+})();
+</script>
 </body>
 </html>

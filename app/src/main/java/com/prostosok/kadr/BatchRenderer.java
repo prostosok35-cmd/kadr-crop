@@ -399,9 +399,8 @@ public final class BatchRenderer {
         if (run.cancelled) {
             throw new IOException("Рендер остановлен.");
         }
-        String base = sanitizeBase(job.title);
         String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
-        String fileName = "kadr_" + base + "_" + stamp + ".mp4";
+        String fileName = "\u041a\u0430\u0434\u0440_@noyumeAnime_" + stamp + ".mp4";
 
         ContentResolver resolver = context.getContentResolver();
         ContentValues values = new ContentValues();
