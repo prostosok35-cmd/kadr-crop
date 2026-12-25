@@ -203,6 +203,17 @@ public class MainActivity extends ComponentActivity {
 
     private TextView scanButton;
     private TextView photoButton;
+    private LinearLayout tabBar;
+    private TextView tabCropButton;
+    private TextView tabMarksButton;
+    private TextView tabQueueButton;
+    private View framePanel;
+    private View marksPanel;
+    private TextView updateButton;
+    /** 0 — кадр, 1 — знаки, 2 — очередь. Only one panel is shown at a time. */
+    private int activeTab;
+    private UpdateChecker updateChecker;
+    private static final String KEY_UPDATE_PROMPTED = "update_prompted_version";
     private View sizeRow;
     private View timeRow;
     private View trimSliderBox;
@@ -323,6 +334,9 @@ public class MainActivity extends ComponentActivity {
         buildRatioChips();
         setupTemplateControls();
         setupListeners();
+        setupTabs();
+        updateChecker = new UpdateChecker(this);
+        updateButton.setOnClickListener(v -> showUpdateDialog());
 
         previewView.setTemplateRatio(ratio.value);
         previewView.setListener(new CropPreviewView.Listener() {
@@ -481,6 +495,49 @@ public class MainActivity extends ComponentActivity {
         watermarkList = findViewById(R.id.watermarkList);
         applyMarksButton = findViewById(R.id.applyMarksButton);
         watermarkHint = findViewById(R.id.watermarkHint);
+        tabBar = findViewById(R.id.tabBar);
+        tabCropButton = findViewById(R.id.tabCrop);
+        tabMarksButton = findViewById(R.id.tabMarks);
+        tabQueueButton = findViewById(R.id.tabQueue);
+        framePanel = findViewById(R.id.framePanel);
+        marksPanel = findViewById(R.id.marksPanel);
+        updateButton = findViewById(R.id.updateButton);
+    }
+
+    /** Connects the tab strip; each tab shows one panel and keeps the preview tall. */
+    private void setupTabs() {
+        tabCropButton.setOnClickListener(v -> setActiveTab(0));
+        tabMarksButton.setOnClickListener(v -> setActiveTab(1));
+        tabQueueButton.setOnClickListener(v -> setActiveTab(2));
+        updateTabUi();
+    }
+
+    private void setActiveTab(int tab) {
+        if (activeTab == tab) {
+            return;
+        }
+        activeTab = tab;
+        updateTabUi();
+        refreshUi();
+    }
+
+    private void updateTabUi() {
+        if (tabCropButton == null) {
+            return;
+        }
+        tabCropButton.setSelected(activeTab == 0);
+        tabMarksButton.setSelected(activeTab == 1);
+        tabQueueButton.setSelected(activeTab == 2);
+        int markCount = 0;
+        if (selected != null) {
+            for (WatermarkMark mark : selected.watermarks) {
+                if (mark.enabled) {
+                    markCount++;
+                }
+            }
+        }
+        tabMarksButton.setText(markCount > 0 ? "Знаки · " + markCount : "Знаки");
+        tabQueueButton.setText(items.isEmpty() ? "Очередь" : "Очередь · " + items.size());
     }
 
     private int dp(float value) {
@@ -888,7 +945,7 @@ public class MainActivity extends ComponentActivity {
 
         boolean photoActive = selected != null && selected.isPhoto;
         boolean hasContent = hasItems || photoActive;
-        queueBlock.setVisibility(hasItems ? View.VISIBLE : View.GONE);
+        queueBlock.setVisibility(hasItems && idle && activeTab == 2 ? View.VISIBLE : View.GONE);
         controlsRow.setVisibility(hasItems && idle && !photoActive ? View.VISIBLE : View.GONE);
         previewHint.setVisibility(hasContent && idle ? View.VISIBLE : View.GONE);
         previewHint.setText(photoActive
@@ -908,8 +965,13 @@ public class MainActivity extends ComponentActivity {
 
         updateRatioChips();
 
-        View framePanel = findViewById(R.id.framePanel);
-        framePanel.setVisibility(hasContent && idle ? View.VISIBLE : View.GONE);
+        boolean showTabs = hasContent && idle;
+        tabBar.setVisibility(showTabs ? View.VISIBLE : View.GONE);
+        framePanel.setVisibility(showTabs && activeTab == 0 ? View.VISIBLE : View.GONE);
+        marksPanel.setVisibility(showTabs && activeTab == 1 ? View.VISIBLE : View.GONE);
+        if (queueBlock.getVisibility() == View.VISIBLE && (!showTabs || activeTab != 2)) {
+            queueBlock.setVisibility(View.GONE);
+        }
         int timeVisibility = photoActive ? View.GONE : View.VISIBLE;
         if (sizeRow != null) {
             sizeRow.setVisibility(timeVisibility);
@@ -945,6 +1007,7 @@ public class MainActivity extends ComponentActivity {
         updateWatermarkUi();
 
         queueCount.setText(String.valueOf(items.size()));
+        updateTabUi();
         boolean canAdd = !rendering && !preparing;
         addButton.setEnabled(canAdd);
         addButton.setAlpha(canAdd ? 1f : 0.4f);
@@ -1143,6 +1206,7 @@ public class MainActivity extends ComponentActivity {
         photoBitmap = prepared.bitmap;
         selected = photoItem;
         selectedWatermark = -1;
+        activeTab = 1;
         reloadPreview();
         // The stage now shows the new photo, so the previous bitmap can be freed.
         if (oldPhotoBitmap != null && oldPhotoBitmap != prepared.bitmap
@@ -1777,6 +1841,7 @@ public class MainActivity extends ComponentActivity {
         selected.watermarksScanned = false;
         selected.watermarks.clear();
         selectedWatermark = -1;
+        setActiveTab(1);
         requestWatermarkScan(selected);
         updateWatermarkUi();
     }
@@ -1999,6 +2064,7 @@ public class MainActivity extends ComponentActivity {
         for (int i = 0; i < marks.size(); i++) {
             watermarkList.addView(buildMarkRow(i, marks.get(i)));
         }
+        updateTabUi();
         // Cap the list height so a long list of marks never squeezes the preview stage.
         int shownRows = Math.min(marks.size(), MARK_LIST_MAX_ROWS);
         int listHeight = shownRows * MARK_ROW_HEIGHT_DP
@@ -2229,6 +2295,137 @@ public class MainActivity extends ComponentActivity {
     }
 
     // ---------------------------------------------------------------------------------------------
+    // In-app update
+    // ---------------------------------------------------------------------------------------------
+
+    @Nullable
+    private UpdateChecker.Release availableUpdate;
+    private long lastUpdateCheckMs;
+
+    /** Quiet check at launch: shows a small badge and one dialog per version. */
+    private void checkForUpdatesSilently() {
+        if (updateChecker == null || availableUpdate != null
+                || System.currentTimeMillis() - lastUpdateCheckMs < 60L * 60L * 1000L) {
+            return;
+        }
+        lastUpdateCheckMs = System.currentTimeMillis();
+        updateChecker.check((release, error) -> {
+            if (isFinishing() || isDestroyed()) {
+                return;
+            }
+            if (release == null || !updateChecker.isNewer(release.versionName)) {
+                availableUpdate = null;
+                updateButton.setVisibility(View.GONE);
+                return;
+            }
+            availableUpdate = release;
+            updateButton.setText("⭳  " + release.versionName);
+            updateButton.setVisibility(View.VISIBLE);
+            String asked = prefs.getString(KEY_UPDATE_PROMPTED, "");
+            if (!release.versionName.equals(asked)) {
+                prefs.edit().putString(KEY_UPDATE_PROMPTED, release.versionName).apply();
+                showUpdateDialog();
+            }
+        });
+    }
+
+    private void showUpdateDialog() {
+        if (availableUpdate == null) {
+            if (updateChecker == null) {
+                return;
+            }
+            Toast.makeText(this, "Проверяю обновления…", Toast.LENGTH_SHORT).show();
+            updateChecker.check((release, error) -> {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+                if (release == null || !updateChecker.isNewer(release.versionName)) {
+                    availableUpdate = null;
+                    updateButton.setVisibility(View.GONE);
+                    Toast.makeText(this, error == null
+                                    ? "У вас последняя версия"
+                                    : "Не удалось проверить: " + error,
+                            Toast.LENGTH_LONG).show();
+                    return;
+                }
+                availableUpdate = release;
+                updateButton.setText("⭳  " + release.versionName);
+                updateButton.setVisibility(View.VISIBLE);
+                showUpdateDialog();
+            });
+            return;
+        }
+        UpdateChecker.Release release = availableUpdate;
+        StringBuilder message = new StringBuilder();
+        message.append("Версия ").append(release.versionName)
+                .append(" (у вас ").append(updateChecker.currentVersionName()).append(").");
+        String notes = release.notes == null ? "" : release.notes.trim();
+        if (!notes.isEmpty()) {
+            if (notes.length() > 420) {
+                notes = notes.substring(0, 420) + "…";
+            }
+            message.append("\n\n").append(notes);
+        }
+        message.append("\n\nОбновление скачается в приложение. Система спросит разрешение на установку.");
+        new AlertDialog.Builder(this)
+                .setTitle("Доступно обновление")
+                .setMessage(message.toString())
+                .setPositiveButton("Скачать и установить", (dialog, which) -> downloadUpdate())
+                .setNegativeButton("Позже", null)
+                .show();
+    }
+
+    private void downloadUpdate() {
+        if (updateChecker == null || availableUpdate == null) {
+            return;
+        }
+        final UpdateChecker.Release release = availableUpdate;
+        updateButton.setEnabled(false);
+        updateButton.setText("⭳  0%");
+        updateChecker.download(release, new UpdateChecker.DownloadCallback() {
+            @Override
+            public void onProgress(int percent) {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+                updateButton.setText("⭳  " + percent + "%");
+            }
+
+            @Override
+            public void onDone(@Nullable java.io.File apk, @Nullable String error) {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+                updateButton.setEnabled(true);
+                updateButton.setText("⭳  " + release.versionName);
+                if (apk == null) {
+                    Toast.makeText(MainActivity.this,
+                            "Не удалось скачать обновление: " + error, Toast.LENGTH_LONG).show();
+                    return;
+                }
+                requestInstall(apk);
+            }
+        });
+    }
+
+    private void requestInstall(java.io.File apk) {
+        if (!updateChecker.canRequestInstall()) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Нужно разрешение")
+                    .setMessage("Разрешите «Кадру» установку приложений из этого источника, "
+                            + "затем нажмите «Обновить» ещё раз.")
+                    .setPositiveButton("Открыть настройки",
+                            (dialog, which) -> updateChecker.openInstallSettings())
+                    .setNegativeButton("Позже", null)
+                    .show();
+            return;
+        }
+        if (!updateChecker.install(apk)) {
+            Toast.makeText(this, "Не нашлось системного установщика", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
     // Lifecycle
     // ---------------------------------------------------------------------------------------------
 
@@ -2236,6 +2433,9 @@ public class MainActivity extends ComponentActivity {
     protected void onStart() {
         super.onStart();
         activityStarted = true;
+        if (!rendering && !preparing) {
+            checkForUpdatesSilently();
+        }
         if (pendingResultSuccess >= 0) {
             int success = pendingResultSuccess;
             int failed = pendingResultFailed;

@@ -261,6 +261,56 @@ public class WatermarkDetectorTest {
         assertTrue("plain smooth photo should have no marks", marks.isEmpty());
     }
 
+    /** Draws one blocky letter stroke (an L-shape) so it reads as a glyph, not as a solid bar. */
+    private static void paintGlyph(int[] frame, int x, int y, int height) {
+        for (int i = 0; i < height; i++) {
+            frame[(y + i) * W + x] = 18;
+        }
+        for (int i = 0; i < 2; i++) {
+            frame[(y + height - 1) * W + x + i] = 18;
+        }
+    }
+
+    /** A still clip with a small caption line near the bottom of the frame. */
+    private static int[] stillSceneWithCaption() {
+        int[] frame = background(0);
+        for (int g = 0; g < 7; g++) {
+            paintGlyph(frame, 10 + g * 5, 40, 6);
+        }
+        return frame;
+    }
+
+    @Test
+    public void readsTextOverlayOnStillClip() {
+        int[] still = stillSceneWithCaption();
+        List<int[]> list = new ArrayList<>();
+        for (int i = 0; i < N; i++) {
+            list.add(still.clone());
+        }
+        List<WatermarkMark> marks = WatermarkDetector.detect(list, W, H, times(), N * 1000L);
+        WatermarkMark caption = findCentered(marks, 0.27f, 43f / H);
+        assertNotNull("text line on a still clip should be read as a mark", caption);
+        assertTrue(caption.kind == WatermarkMark.KIND_STATIC);
+        assertTrue("caption box should stay small", caption.width() < 0.6f);
+    }
+
+    @Test
+    public void ignoresBrightAreaOnStillClip() {
+        int[] still = background(0);
+        // A plain bright rectangle: no glyphs, no panel content, just a bright patch.
+        for (int y = 20; y < 32; y++) {
+            for (int x = 30; x < 66; x++) {
+                still[y * W + x] = 245;
+            }
+        }
+        List<int[]> list = new ArrayList<>();
+        for (int i = 0; i < N; i++) {
+            list.add(still.clone());
+        }
+        List<WatermarkMark> marks = WatermarkDetector.detect(list, W, H, times(), N * 1000L);
+        assertTrue("a bright patch without any structure must not be reported", marks.isEmpty());
+    }
+
     @Test
     public void findsCropThatExcludesCornerMark() {
         WatermarkMark mark = new WatermarkMark(0.75f, 0.02f, 0.95f, 0.14f,

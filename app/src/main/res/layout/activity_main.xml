@@ -18,50 +18,53 @@
             android:orientation="horizontal"
             android:paddingStart="20dp"
             android:paddingTop="10dp"
-            android:paddingEnd="20dp"
-            android:paddingBottom="6dp">
+            android:paddingEnd="16dp"
+            android:paddingBottom="4dp">
 
             <TextView
-                android:layout_width="38dp"
-                android:layout_height="38dp"
+                android:layout_width="32dp"
+                android:layout_height="32dp"
                 android:background="@drawable/bg_logo_mark"
                 android:fontFamily="sans-serif-black"
                 android:gravity="center"
                 android:includeFontPadding="false"
                 android:text="К"
                 android:textColor="@color/accent_ink"
-                android:textSize="19sp" />
+                android:textSize="17sp" />
 
-            <LinearLayout
+            <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="11dp"
-                android:orientation="vertical">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:fontFamily="sans-serif-black"
-                    android:includeFontPadding="false"
-                    android:letterSpacing="0.12"
-                    android:text="КАДР"
-                    android:textColor="@color/text_primary"
-                    android:textSize="20sp" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
-                    android:includeFontPadding="false"
-                    android:text="пакетная обрезка"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="11sp" />
-            </LinearLayout>
+                android:layout_marginStart="10dp"
+                android:fontFamily="sans-serif-black"
+                android:includeFontPadding="false"
+                android:letterSpacing="0.12"
+                android:text="КАДР"
+                android:textColor="@color/text_primary"
+                android:textSize="17sp" />
 
             <Space
                 android:layout_width="0dp"
                 android:layout_height="1dp"
                 android:layout_weight="1" />
+
+            <TextView
+                android:id="@+id/updateButton"
+                android:layout_width="wrap_content"
+                android:layout_height="28dp"
+                android:layout_marginEnd="8dp"
+                android:background="@drawable/bg_badge"
+                android:clickable="true"
+                android:focusable="true"
+                android:fontFamily="sans-serif-medium"
+                android:gravity="center"
+                android:includeFontPadding="false"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp"
+                android:text="⭳  Обновить"
+                android:textColor="@color/accent"
+                android:textSize="11sp"
+                android:visibility="gone" />
 
             <TextView
                 android:id="@+id/versionText"
@@ -70,7 +73,7 @@
                 android:fontFamily="sans-serif-medium"
                 android:includeFontPadding="false"
                 android:letterSpacing="0.08"
-                android:text="v1.3.0"
+                android:text="v1.6.0"
                 android:textColor="@color/text_tertiary"
                 android:textSize="10sp" />
         </LinearLayout>
@@ -80,7 +83,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
-            android:paddingTop="8dp">
+            android:paddingTop="6dp">
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -101,7 +104,7 @@
                 android:id="@+id/ratioScroll"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
+                android:layout_marginTop="8dp"
                 android:clipToPadding="false"
                 android:paddingStart="20dp"
                 android:paddingEnd="20dp"
@@ -120,9 +123,9 @@
             android:id="@+id/stagePanel"
             android:layout_width="match_parent"
             android:layout_height="0dp"
-            android:layout_marginStart="20dp"
-            android:layout_marginTop="12dp"
-            android:layout_marginEnd="20dp"
+            android:layout_marginStart="16dp"
+            android:layout_marginTop="10dp"
+            android:layout_marginEnd="16dp"
             android:layout_weight="1"
             android:background="@drawable/bg_stage_panel">
 
@@ -157,8 +160,8 @@
 
                 <com.prostosok.kadr.EmptyFrameView
                     android:id="@+id/emptyArt"
-                    android:layout_width="118dp"
-                    android:layout_height="102dp" />
+                    android:layout_width="104dp"
+                    android:layout_height="90dp" />
 
                 <TextView
                     android:id="@+id/emptyTitle"
@@ -169,13 +172,13 @@
                     android:includeFontPadding="false"
                     android:text="Добавьте видео"
                     android:textColor="@color/text_primary"
-                    android:textSize="21sp" />
+                    android:textSize="20sp" />
 
                 <TextView
                     android:id="@+id/emptySubtitle"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="7dp"
+                    android:layout_marginTop="6dp"
                     android:gravity="center"
                     android:lineSpacingExtra="2dp"
                     android:text="Выберите сразу несколько роликов —\nшаблон применится ко всем"
@@ -187,7 +190,7 @@
                     style="?android:attr/progressBarStyleSmall"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
+                    android:layout_marginTop="10dp"
                     android:indeterminateTint="@color/accent"
                     android:visibility="gone" />
 
@@ -195,7 +198,7 @@
                     android:id="@+id/emptyAddButton"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="16dp"
+                    android:layout_marginTop="14dp"
                     android:background="@drawable/bg_empty_add_button"
                     android:clickable="true"
                     android:focusable="true"
@@ -254,15 +257,15 @@
 
                 <com.prostosok.kadr.ProgressRingView
                     android:id="@+id/renderRing"
-                    android:layout_width="156dp"
-                    android:layout_height="156dp"
-                    android:layout_marginTop="14dp" />
+                    android:layout_width="132dp"
+                    android:layout_height="132dp"
+                    android:layout_marginTop="12dp" />
 
                 <TextView
                     android:id="@+id/renderFile"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="14dp"
+                    android:layout_marginTop="12dp"
                     android:ellipsize="middle"
                     android:fontFamily="sans-serif-medium"
                     android:gravity="center"
@@ -287,17 +290,17 @@
             android:id="@+id/controlsRow"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
+            android:layout_marginTop="8dp"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingStart="20dp"
-            android:paddingEnd="20dp"
+            android:paddingStart="16dp"
+            android:paddingEnd="16dp"
             android:visibility="gone">
 
             <TextView
                 android:id="@+id/playButton"
                 android:layout_width="0dp"
-                android:layout_height="40dp"
+                android:layout_height="38dp"
                 android:layout_weight="1.25"
                 android:background="@drawable/bg_control_button"
                 android:clickable="true"
@@ -313,7 +316,7 @@
             <TextView
                 android:id="@+id/resetButton"
                 android:layout_width="0dp"
-                android:layout_height="40dp"
+                android:layout_height="38dp"
                 android:layout_marginStart="7dp"
                 android:layout_weight="1"
                 android:background="@drawable/bg_control_button"
@@ -330,7 +333,7 @@
             <TextView
                 android:id="@+id/applyAllButton"
                 android:layout_width="0dp"
-                android:layout_height="40dp"
+                android:layout_height="38dp"
                 android:layout_marginStart="7dp"
                 android:layout_weight="1"
                 android:background="@drawable/bg_control_button"
@@ -347,7 +350,7 @@
             <TextView
                 android:id="@+id/zoomBadge"
                 android:layout_width="wrap_content"
-                android:layout_height="40dp"
+                android:layout_height="38dp"
                 android:layout_marginStart="7dp"
                 android:background="@drawable/bg_badge"
                 android:fontFamily="sans-serif-medium"
@@ -361,13 +364,75 @@
                 android:textSize="12sp" />
         </LinearLayout>
 
-        <!-- Frame: custom output size -->
+        <!-- Tabs: one panel at a time keeps the preview tall enough to work -->
+        <LinearLayout
+            android:id="@+id/tabBar"
+            android:layout_width="match_parent"
+            android:layout_height="38dp"
+            android:layout_marginStart="16dp"
+            android:layout_marginTop="8dp"
+            android:layout_marginEnd="16dp"
+            android:background="@drawable/bg_segment_track"
+            android:orientation="horizontal"
+            android:padding="3dp"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/tabCrop"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:background="@drawable/bg_segment_item"
+                android:clickable="true"
+                android:focusable="true"
+                android:fontFamily="sans-serif-medium"
+                android:gravity="center"
+                android:includeFontPadding="false"
+                android:text="Кадр"
+                android:textColor="@color/segment_text"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/tabMarks"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_marginStart="3dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_segment_item"
+                android:clickable="true"
+                android:focusable="true"
+                android:fontFamily="sans-serif-medium"
+                android:gravity="center"
+                android:includeFontPadding="false"
+                android:text="Знаки"
+                android:textColor="@color/segment_text"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/tabQueue"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_marginStart="3dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_segment_item"
+                android:clickable="true"
+                android:focusable="true"
+                android:fontFamily="sans-serif-medium"
+                android:gravity="center"
+                android:includeFontPadding="false"
+                android:text="Очередь"
+                android:textColor="@color/segment_text"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <!-- Tab panel: frame -->
         <LinearLayout
             android:id="@+id/framePanel"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
             android:paddingStart="20dp"
+            android:paddingTop="8dp"
             android:paddingEnd="20dp"
             android:visibility="gone">
 
@@ -382,7 +447,7 @@
                     style="@style/SectionLabel"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="КАДР" />
+                    android:text="РАЗМЕР" />
 
                 <Space
                     android:layout_width="0dp"
@@ -392,7 +457,7 @@
                 <EditText
                     android:id="@+id/sizeInput"
                     android:layout_width="wrap_content"
-                    android:layout_height="34dp"
+                    android:layout_height="32dp"
                     android:background="@drawable/bg_segment_track"
                     android:gravity="center"
                     android:hint="480x480"
@@ -413,7 +478,7 @@
                 android:id="@+id/timeRow"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="9dp"
+                android:layout_marginTop="7dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
@@ -442,8 +507,8 @@
             <FrameLayout
                 android:id="@+id/trimSliderBox"
                 android:layout_width="match_parent"
-                android:layout_height="52dp"
-                android:layout_marginTop="7dp">
+                android:layout_height="50dp"
+                android:layout_marginTop="6dp">
 
                 <com.prostosok.kadr.VideoTrimSlider
                     android:id="@+id/trimSlider"
@@ -463,14 +528,25 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
                 android:includeFontPadding="false"
-                android:text="Ползунок под кадрами — листать видео · жёлтые ручки — обрезать · середина окна — двигать"
+                android:text="Ползунок — листать · жёлтые ручки — обрезать"
                 android:textColor="@color/text_tertiary"
                 android:textSize="10sp" />
+        </LinearLayout>
+
+        <!-- Tab panel: marks -->
+        <LinearLayout
+            android:id="@+id/marksPanel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingStart="20dp"
+            android:paddingTop="8dp"
+            android:paddingEnd="20dp"
+            android:visibility="gone">
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
@@ -561,13 +637,13 @@
                 android:visibility="gone" />
         </LinearLayout>
 
-        <!-- Queue -->
+        <!-- Tab panel: queue -->
         <LinearLayout
             android:id="@+id/queueBlock"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="11dp"
             android:orientation="vertical"
+            android:paddingTop="8dp"
             android:visibility="gone">
 
             <LinearLayout
@@ -640,16 +716,16 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
-            android:paddingStart="20dp"
-            android:paddingTop="7dp"
-            android:paddingEnd="20dp"
-            android:paddingBottom="12dp">
+            android:paddingStart="16dp"
+            android:paddingTop="6dp"
+            android:paddingEnd="16dp"
+            android:paddingBottom="10dp">
 
             <TextView
                 android:id="@+id/summaryText"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginBottom="8dp"
+                android:layout_marginBottom="7dp"
                 android:ellipsize="end"
                 android:includeFontPadding="false"
                 android:maxLines="1"
@@ -660,7 +736,7 @@
             <TextView
                 android:id="@+id/renderButton"
                 android:layout_width="match_parent"
-                android:layout_height="56dp"
+                android:layout_height="52dp"
                 android:background="@drawable/bg_primary_button"
                 android:clickable="true"
                 android:focusable="true"

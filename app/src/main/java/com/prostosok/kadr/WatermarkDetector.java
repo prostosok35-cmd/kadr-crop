@@ -24,6 +24,13 @@ import java.util.List;
  *   <li><b>Photos.</b> A still picture has no motion. The photo pass looks only for compact
  *       clusters of sharp strokes that are isolated from their surroundings (calm background
  *       around them), which is how a logo or caption looks on a photo.
+ *   <li><b>Readable structure.</b> Every candidate must carry the shape of a real overlay: a row
+ *       of letter-sized ink blobs on one baseline (text), or the crisp frame of a panel. The
+ *       detector compares each stroke with its local background, so dim, dark and
+ *       semi-transparent marks count, and a patch is never accepted just for being bright.
+ *   <li><b>Still clips.</b> When the clip barely moves there is no motion to compare, so the
+ *       detector reads crisp text that keeps the same picture through the clip and stands on a
+ *       calm background. Locked camera footage and screen recordings get marks this way.
  * </ul>
  *
  * <p>The detector is deliberately conservative on confidence and never claims to be certain.
@@ -33,8 +40,12 @@ public final class WatermarkDetector {
 
     private static final int EDGE_THRESHOLD = 70;
     private static final int STRONG_EDGE_THRESHOLD = 95;
-    private static final int BRIGHT_STROKE = 190;
-    private static final int DARK_STROKE = 58;
+    /** Local contrast of a stroke: works the same for bright, dark and dim marks. */
+    private static final int INK_EDGE = 50;
+    /** A box must hold readable glyph structure or a framed panel to be a candidate. */
+    private static final float MIN_STRUCTURE = 0.30f;
+    /** A photo mark must be clearly denser in ink than the calm ring around it. */
+    private static final float TEXT_ISOLATION = 1.5f;
     private static final double STATIC_PERSIST_RATIO = 0.65;
     private static final double MIN_MOTION = 3.0;
     private static final int MAX_MARKS = 8;
@@ -62,7 +73,6 @@ public final class WatermarkDetector {
         float bottom;
         float confidence;
         float strokeDensity;
-        float brightFraction;
 
         Box(int frame, float left, float top, float right, float bottom) {
             this.frame = frame;
@@ -138,6 +148,7 @@ public final class WatermarkDetector {
             return result;
         }
         boolean[] strongEdge = edgeMap(luma, w, h, STRONG_EDGE_THRESHOLD);
+        boolean[] ink = edgeMap(luma, w, h, INK_EDGE);
         int cell = Math.max(3, Math.min(w, h) / 20);
         int gw = (w + cell - 1) / cell;
         int gh = (h + cell - 1) / cell;
@@ -231,22 +242,19 @@ public final class WatermarkDetector {
                 continue;
             }
             int strokePixels = 0;
-            int brightPixels = 0;
             for (int y = y1; y < y2; y++) {
                 for (int x = x1; x < x2; x++) {
-                    int p = y * w + x;
-                    if (luma[p] >= BRIGHT_STROKE || luma[p] <= DARK_STROKE) {
-                        brightPixels++;
-                    }
-                    if (strongEdge[p]) {
+                    if (strongEdge[y * w + x]) {
                         strokePixels++;
                     }
                 }
             }
             int area = (x2 - x1) * (y2 - y1);
             float density = strokePixels / (float) area;
-            float brightFraction = brightPixels / (float) area;
-            if (density < 0.10f || brightFraction < 0.12f) {
+            // Instead of guessing from brightness, the box must look like text (glyphs in a
+            // row) or like a framed panel. A random bright patch no longer passes this gate.
+            float structure = structureScore(ink, w, h, x1, y1, x2, y2);
+            if (density < 0.10f || structure < MIN_STRUCTURE) {
                 continue;
             }
             // On a photo a real overlay is an isolated cluster: the ring around it is calmer
@@ -277,9 +285,9 @@ public final class WatermarkDetector {
             float cx = (x1 + x2) / 2f / w;
             float cy = (y1 + y2) / 2f / h;
             boolean nearEdge = cx < 0.30f || cx > 0.70f || cy < 0.25f || cy > 0.75f;
-            float confidence = 0.36f
-                    + 0.22f * Math.min(1f, density / 0.18f)
-                    + 0.22f * Math.min(1f, brightFraction / 0.30f)
+            float confidence = 0.34f
+                    + 0.20f * Math.min(1f, density / 0.18f)
+                    + 0.28f * structure
                     + 0.08f * Math.min(1f, (density - ringDensity) / 0.25f)
                     + (nearEdge ? 0.10f : 0f);
             WatermarkMark mark = new WatermarkMark(
@@ -329,7 +337,9 @@ public final class WatermarkDetector {
         List<WatermarkMark> marks = new ArrayList<>();
         double motion = averageMotion(frames, w * h);
         if (motion < MIN_MOTION) {
-            return marks;
+            // A still clip (a screen recording, a locked camera) has no motion to compare.
+            // Crisp text that stays the same through the clip is the one reliable overlay clue.
+            return detectStillText(frames, w, h, n, timesMs, durationMs);
         }
         int[] edgeCount = new int[w * h];
         for (int i = 0; i < n; i++) {
@@ -582,6 +592,7 @@ public final class WatermarkDetector {
         for (int i = 0; i < n; i++) {
             int[] luma = frames.get(i);
             boolean[] strongEdge = edgeMap(luma, w, h, STRONG_EDGE_THRESHOLD);
+            boolean[] ink = edgeMap(luma, w, h, INK_EDGE);
             boolean[] active = new boolean[gw * gh];
             for (int cy = 0; cy < gh; cy++) {
                 for (int cx = 0; cx < gw; cx++) {
@@ -671,32 +682,26 @@ public final class WatermarkDetector {
                     continue;
                 }
                 int strokePixels = 0;
-                int brightPixels = 0;
                 for (int y = y1; y < y2; y++) {
                     for (int x = x1; x < x2; x++) {
-                        int p = y * w + x;
-                        if (luma[p] >= BRIGHT_STROKE || luma[p] <= DARK_STROKE) {
-                            brightPixels++;
-                        }
-                        if (strongEdge[p]) {
+                        if (strongEdge[y * w + x]) {
                             strokePixels++;
                         }
                     }
                 }
                 int area = (x2 - x1) * (y2 - y1);
                 float density = strokePixels / (float) area;
-                float brightFraction = brightPixels / (float) area;
-                if (density < 0.05f) {
+                // A real overlay reads as text or as a framed panel; random bright texture
+                // of the scene does not. This gate cuts most false boxes.
+                float structure = structureScore(ink, w, h, x1, y1, x2, y2);
+                if (density < 0.05f || structure < MIN_STRUCTURE) {
                     continue;
                 }
                 Box box = new Box(i, x1 / (float) w, y1 / (float) h,
                         x2 / (float) w, y2 / (float) h);
                 box.strokeDensity = density;
-                box.brightFraction = brightFraction;
-                // Bright or dark strokes are typical for links and captions; they add confidence
-                // but are not required, so dark-on-mid and mid-on-mid marks are found too.
-                box.confidence = 0.45f
-                        + 0.25f * Math.min(1f, brightFraction / 0.25f)
+                box.confidence = 0.40f
+                        + 0.32f * structure
                         + 0.20f * Math.min(1f, density / 0.15f);
                 if (!overlapsStatic(box, statics, timesMs)) {
                     boxes.add(box);
@@ -1082,6 +1087,432 @@ public final class WatermarkDetector {
     // ---------------------------------------------------------------------------------------------
     // Helpers
     // ---------------------------------------------------------------------------------------------
+
+    private static float inkDensity(boolean[] ink, int w,
+                                    int x1, int y1, int x2, int y2) {
+        int count = 0;
+        int total = 0;
+        for (int y = y1; y < y2; y++) {
+            int row = y * w;
+            for (int x = x1; x < x2; x++) {
+                total++;
+                if (ink[row + x]) {
+                    count++;
+                }
+            }
+        }
+        return total == 0 ? 0f : count / (float) total;
+    }
+
+    /** Ink density of the ring around a rectangle (the rectangle itself is skipped). */
+    private static float ringInkDensity(boolean[] ink, int w,
+                                        int x1, int y1, int x2, int y2,
+                                        int ex1, int ey1, int ex2, int ey2) {
+        int count = 0;
+        int total = 0;
+        for (int y = ey1; y < ey2; y++) {
+            boolean innerRow = y >= y1 && y < y2;
+            int row = y * w;
+            for (int x = ex1; x < ex2; x++) {
+                if (innerRow && x >= x1 && x < x2) {
+                    continue;
+                }
+                total++;
+                if (ink[row + x]) {
+                    count++;
+                }
+            }
+        }
+        return total < 12 ? 0f : count / (float) total;
+    }
+
+    /** One blob of ink: a glyph candidate or a piece of a drawing. */
+    private static final class Glyph {
+        final int left;
+        final int top;
+        final int right;
+        final int bottom;
+        final int area;
+
+        Glyph(int left, int top, int right, int bottom, int area) {
+            this.left = left;
+            this.top = top;
+            this.right = right;
+            this.bottom = bottom;
+            this.area = area;
+        }
+
+        int height() {
+            return bottom - top + 1;
+        }
+
+        int width() {
+            return right - left + 1;
+        }
+    }
+
+    /** Connected blobs of ink inside a rectangle. */
+    private static List<Glyph> inkComponents(boolean[] ink, int w,
+                                             int x1, int y1, int x2, int y2) {
+        List<Glyph> out = new ArrayList<>();
+        int rw = x2 - x1;
+        int rh = y2 - y1;
+        if (rw < 3 || rh < 3) {
+            return out;
+        }
+        boolean[] seen = new boolean[rw * rh];
+        int[] stack = new int[rw * rh];
+        for (int sy = 0; sy < rh; sy++) {
+            for (int sx = 0; sx < rw; sx++) {
+                int start = sy * rw + sx;
+                if (seen[start]) {
+                    continue;
+                }
+                seen[start] = true;
+                if (!ink[(y1 + sy) * w + x1 + sx]) {
+                    continue;
+                }
+                int head = 0;
+                int tail = 0;
+                stack[tail++] = start;
+                int minX = x1 + sx;
+                int maxX = minX;
+                int minY = y1 + sy;
+                int maxY = minY;
+                int area = 0;
+                while (head < tail) {
+                    int cur = stack[head++];
+                    int cy = cur / rw;
+                    int cx = cur % rw;
+                    area++;
+                    int ax = x1 + cx;
+                    int ay = y1 + cy;
+                    minX = Math.min(minX, ax);
+                    maxX = Math.max(maxX, ax);
+                    minY = Math.min(minY, ay);
+                    maxY = Math.max(maxY, ay);
+                    if (cx + 1 < rw) {
+                        int next = cur + 1;
+                        if (!seen[next]) {
+                            seen[next] = true;
+                            if (ink[ay * w + ax + 1]) {
+                                stack[tail++] = next;
+                            }
+                        }
+                    }
+                    if (cx > 0) {
+                        int next = cur - 1;
+                        if (!seen[next]) {
+                            seen[next] = true;
+                            if (ink[ay * w + ax - 1]) {
+                                stack[tail++] = next;
+                            }
+                        }
+                    }
+                    if (cy + 1 < rh) {
+                        int next = cur + rw;
+                        if (!seen[next]) {
+                            seen[next] = true;
+                            if (ink[(ay + 1) * w + ax]) {
+                                stack[tail++] = next;
+                            }
+                        }
+                    }
+                    if (cy > 0) {
+                        int next = cur - rw;
+                        if (!seen[next]) {
+                            seen[next] = true;
+                            if (ink[(ay - 1) * w + ax]) {
+                                stack[tail++] = next;
+                            }
+                        }
+                    }
+                }
+                if (area >= 3) {
+                    out.add(new Glyph(minX, minY, maxX, maxY, area));
+                }
+            }
+        }
+        return out;
+    }
+
+    /**
+     * How much the box looks like a line of text: several letter-sized blobs, of similar height,
+     * on one baseline, thin strokes, spread across the box. 0 when it does not look like text.
+     */
+    private static float textLikeScore(boolean[] ink, int w, int h,
+                                       int x1, int y1, int x2, int y2) {
+        int bw = x2 - x1;
+        int bh = y2 - y1;
+        if (bw < 6 || bh < 5) {
+            return 0f;
+        }
+        List<Glyph> components = inkComponents(ink, w, x1, y1, x2, y2);
+        List<Glyph> glyphs = new ArrayList<>();
+        for (Glyph g : components) {
+            int gw = g.width();
+            int gh = g.height();
+            if (gh < 3 || gh > bh || gw > bw) {
+                continue;
+            }
+            // The outline of the whole box is not a letter; neither is a large drawing.
+            if (gw >= 0.9f * bw && gh >= 0.55f * bh) {
+                continue;
+            }
+            if (gw > gh * 2.6f) {
+                continue;
+            }
+            float fill = g.area / (float) (gw * gh);
+            // A one-pixel stroke fills its box completely; a solid block of a few pixels is a
+            // stroke too, but a wider solid block is a drawing, not a letter.
+            if (fill < 0.06f || (fill > 0.86f && gw > 2)) {
+                continue;
+            }
+            glyphs.add(g);
+        }
+        int count = glyphs.size();
+        if (count < 3) {
+            return 0f;
+        }
+        int[] heights = new int[count];
+        int[] bottoms = new int[count];
+        float fillSum = 0f;
+        int minLeft = w;
+        int maxRight = 0;
+        for (int i = 0; i < count; i++) {
+            Glyph g = glyphs.get(i);
+            heights[i] = g.height();
+            bottoms[i] = g.bottom;
+            fillSum += g.area / (float) (g.width() * g.height());
+            minLeft = Math.min(minLeft, g.left);
+            maxRight = Math.max(maxRight, g.right);
+        }
+        java.util.Arrays.sort(heights);
+        java.util.Arrays.sort(bottoms);
+        int medianHeight = heights[count / 2];
+        int medianBottom = bottoms[count / 2];
+        int sameHeight = 0;
+        int sameBaseline = 0;
+        int band = Math.max(1, Math.round(medianHeight * 0.35f));
+        for (int i = 0; i < count; i++) {
+            if (Math.abs(heights[i] - medianHeight) <= band) {
+                sameHeight++;
+            }
+            if (Math.abs(bottoms[i] - medianBottom) <= band) {
+                sameBaseline++;
+            }
+        }
+        float heightConsistency = sameHeight / (float) count;
+        float baselineConsistency = sameBaseline / (float) count;
+        float meanFill = fillSum / count;
+        float fillScore = 1f - Math.min(1f, Math.abs(meanFill - 0.32f) / 0.35f);
+        float span = (maxRight - minLeft + 1) / (float) bw;
+        float spanScore = Math.max(0f, Math.min(1f, (span - 0.30f) / 0.40f));
+        return 0.30f * Math.min(1f, count / 6f)
+                + 0.28f * heightConsistency
+                + 0.22f * baselineConsistency
+                + 0.12f * fillScore
+                + 0.08f * spanScore;
+    }
+
+    /** How much the border of the box looks like the edge of a panel or a sticker. */
+    private static float frameScore(boolean[] ink, int w,
+                                    int x1, int y1, int x2, int y2) {
+        int bw = x2 - x1;
+        int bh = y2 - y1;
+        if (bw < 6 || bh < 5) {
+            return 0f;
+        }
+        // At least 2 px: the box is trimmed and padded, so the real border sits just inside it.
+        int band = Math.max(2, Math.min(3, Math.min(bw, bh) / 6));
+        int edgy = 0;
+        int total = 0;
+        for (int y = y1; y < y2; y++) {
+            boolean borderRow = y < y1 + band || y >= y2 - band;
+            int row = y * w;
+            for (int x = x1; x < x2; x++) {
+                if (!borderRow && x >= x1 + band && x < x2 - band) {
+                    continue;
+                }
+                total++;
+                if (ink[row + x]) {
+                    edgy++;
+                }
+            }
+        }
+        if (total < 8) {
+            return 0f;
+        }
+        return Math.min(1f, (edgy / (float) total) / 0.45f);
+    }
+
+    /** Text structure or a framed panel: the shape of a real overlay, not just a bright patch. */
+    private static float structureScore(boolean[] ink, int w, int h,
+                                        int x1, int y1, int x2, int y2) {
+        float text = textLikeScore(ink, w, h, x1, y1, x2, y2);
+        float frame = frameScore(ink, w, x1, y1, x2, y2);
+        return Math.max(text, frame * 0.85f);
+    }
+
+    /** One row of glyphs: a line of text, a caption or a watermark. */
+    private static final class TextLine {
+        int left;
+        int top;
+        int right;
+        int bottom;
+        int count;
+
+        TextLine(Glyph glyph) {
+            left = glyph.left;
+            top = glyph.top;
+            right = glyph.right;
+            bottom = glyph.bottom;
+            count = 1;
+        }
+
+        int height() {
+            return bottom - top + 1;
+        }
+
+        void add(Glyph glyph) {
+            left = Math.min(left, glyph.left);
+            top = Math.min(top, glyph.top);
+            right = Math.max(right, glyph.right);
+            bottom = Math.max(bottom, glyph.bottom);
+            count++;
+        }
+    }
+
+    /**
+     * Text pass for a clip that barely moves. Crisp glyphs that keep the same picture through the
+     * whole clip and stand on a calm background are reported as static marks. Everything else is
+     * ignored, so a still scene with texture does not produce boxes.
+     */
+    private static List<WatermarkMark> detectStillText(List<int[]> frames, int w, int h, int n,
+                                                       long[] timesMs, long durationMs) {
+        List<WatermarkMark> found = new ArrayList<>();
+        int mid = n / 2;
+        boolean[] ink = edgeMap(frames.get(mid), w, h, INK_EDGE);
+        List<Glyph> components = inkComponents(ink, w, 0, 0, w, h);
+        int maxHeight = Math.max(6, h / 3);
+        List<Glyph> glyphs = new ArrayList<>();
+        for (Glyph g : components) {
+            int gh = g.height();
+            int gw = g.width();
+            if (gh < 3 || gh > maxHeight || gw > gh * 2.4f || gw < 1) {
+                continue;
+            }
+            float fill = g.area / (float) (gw * gh);
+            if (fill < 0.10f || (fill > 0.86f && gw > 2)) {
+                continue;
+            }
+            glyphs.add(g);
+        }
+        if (glyphs.size() < 4) {
+            return found;
+        }
+        glyphs.sort(new Comparator<Glyph>() {
+            @Override
+            public int compare(Glyph a, Glyph b) {
+                return Integer.compare(a.left, b.left);
+            }
+        });
+        List<TextLine> lines = new ArrayList<>();
+        for (Glyph g : glyphs) {
+            TextLine best = null;
+            for (TextLine line : lines) {
+                int overlap = Math.min(line.bottom, g.bottom) - Math.max(line.top, g.top);
+                int limit = Math.round(0.5f * Math.min(line.height(), g.height()));
+                if (overlap <= limit) {
+                    continue;
+                }
+                int gap = g.left - line.right;
+                if (gap > 3 * Math.max(line.height(), g.height())) {
+                    continue;
+                }
+                if (best == null || line.right > best.right) {
+                    best = line;
+                }
+            }
+            if (best == null) {
+                lines.add(new TextLine(g));
+            } else {
+                best.add(g);
+            }
+        }
+        for (TextLine line : lines) {
+            if (line.count < 4) {
+                continue;
+            }
+            int x1 = Math.max(0, line.left - 2);
+            int y1 = Math.max(0, line.top - 2);
+            int x2 = Math.min(w, line.right + 3);
+            int y2 = Math.min(h, line.bottom + 3);
+            int bw = x2 - x1;
+            int bh = y2 - y1;
+            if (bw < 16 || bh < 5) {
+                continue;
+            }
+            float widthFrac = bw / (float) w;
+            float heightFrac = bh / (float) h;
+            float aspect = bw / (float) bh;
+            if (widthFrac > 0.75f || heightFrac > 0.35f || widthFrac < 0.05f) {
+                continue;
+            }
+            if (aspect < 1.3f || aspect > 18f) {
+                continue;
+            }
+            float inside = inkDensity(ink, w, x1, y1, x2, y2);
+            int mx = Math.max(3, bw / 2);
+            int my = Math.max(3, bh);
+            int rx1 = Math.max(0, x1 - mx);
+            int ry1 = Math.max(0, y1 - my);
+            int rx2 = Math.min(w, x2 + mx);
+            int ry2 = Math.min(h, y2 + my);
+            float ring = ringInkDensity(ink, w, x1, y1, x2, y2, rx1, ry1, rx2, ry2);
+            if (inside < 0.10f || inside < ring * TEXT_ISOLATION + 0.02f) {
+                continue;
+            }
+            // The same glyphs must stay through the clip: a one-off sharp detail is not a mark.
+            double sum = 0;
+            int pairs = 0;
+            int[] others = {0, n / 3, (2 * n) / 3, n - 1};
+            for (int index : others) {
+                if (index == mid) {
+                    continue;
+                }
+                sum += patchNcc(frames.get(mid), frames.get(index), w, x1, y1, x2, y2);
+                pairs++;
+            }
+            if (pairs == 0) {
+                continue;
+            }
+            float stability = (float) (sum / pairs);
+            if (stability < 0.70f) {
+                continue;
+            }
+            float textScore = textLikeScore(ink, w, h, x1, y1, x2, y2);
+            float confidence = 0.44f
+                    + 0.24f * textScore
+                    + 0.14f * Math.min(1f, inside / 0.25f);
+            WatermarkMark mark = new WatermarkMark(
+                    x1 / (float) w, y1 / (float) h, x2 / (float) w, y2 / (float) h,
+                    0L, durationMs, WatermarkMark.KIND_STATIC, confidence);
+            if (!isDuplicate(found, mark)) {
+                found.add(mark);
+            }
+        }
+        found.sort(new Comparator<WatermarkMark>() {
+            @Override
+            public int compare(WatermarkMark a, WatermarkMark b) {
+                return Float.compare(b.confidence, a.confidence);
+            }
+        });
+        if (found.size() <= MAX_STATIC) {
+            return found;
+        }
+        return new ArrayList<>(found.subList(0, MAX_STATIC));
+    }
 
     private static boolean[] edgeMap(int[] luma, int w, int h, int threshold) {
         boolean[] map = new boolean[w * h];
